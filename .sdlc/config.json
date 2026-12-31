@@ -1,0 +1,26 @@
+{
+  "$schema": "../schemas/config.schema.json",
+  "framework_version": "0.12.1",
+  "artifact_tracking_mode": "github",
+  "hitl_mode": "autonomous",
+  "hitl_overrides": {
+    "merge": "strict"
+  },
+  "remotes": {
+    "work_items": "github",
+    "code": "github"
+  },
+  "adlc_integration": {
+    "enabled": true,
+    "guards": [
+      "preflight",
+      "spec-lint",
+      "rails-guard",
+      "build-gate",
+      "gate-manifest",
+      "prosecute",
+      "review-attestation"
+    ],
+    "fail_mode": "blocking"
+  }
+}

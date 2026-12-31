@@ -6,3 +6,13 @@ venv/
 .pytest_cache/
 eval_results/
 .DS_Store
+
+# SDLC HOTL framework runtime artifacts and scratch
+.sdlc/artifacts/
+.sdlc/.adlc/*
+!.sdlc/.adlc/tickets.example.json
+# gate-manifest signing needs no committed state under this framework's --dir-relocated pattern (the key lives outside the repo via ADLC_MANIFEST_KEY, see INSTALL.md Section 1b); /.adlc/ below is scoped to the unrelated forest-mode workspace this framework doesn't use.
+/.adlc/
+
+# Isolated agent worktrees
+.worktrees/
