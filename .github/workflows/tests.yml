@@ -107,6 +107,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: 'python -m pip install --require-hashes --only-binary=:all: -r requirements/ci-test.txt'
+      - name: Verify Scion templates are synchronized
+        run: python scripts/sync_scion_templates.py --check
+        shell: bash
       - run: python -m pytest tests/unit
         shell: bash
 

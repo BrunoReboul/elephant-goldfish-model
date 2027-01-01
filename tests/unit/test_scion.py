@@ -6,12 +6,25 @@
 import json
 from pathlib import Path
 import re
+import runpy
+import shutil
+import subprocess
+import sys
+import time
 
 import pytest
 import yaml
 
+_SYNC_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts/sync_scion_templates.py"
+_SYNC_MOD = runpy.run_path(str(_SYNC_SCRIPT_PATH))
+
 MAX_BODY_BYTES = 24_000
 MAX_FILE_BYTES = 4 * 1024 * 1024
+
+
+def test_max_file_bytes_constant() -> None:
+  """Verifies MAX_FILE_BYTES matches the 4 MiB contract in sync_scion_templates."""
+  assert _SYNC_MOD["MAX_FILE_BYTES"] == MAX_FILE_BYTES
 
 EXPECTED_GOLDFISH_WORKERS = {
     "egm-zoom-out": "agents/zoom_out.md",
@@ -26,7 +39,8 @@ EXPECTED_GOLDFISH_WORKERS = {
 
 EXPECTED_LEAD_TEMPLATES = ("egm-review", "egm-brainstorm", "egm-draft")
 ALLOWED_LEAD_YAML_KEYS = {"schema_version", "description", "agent_instructions", "skills"}
-EXPECTED_REVIEW_LEAD_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
+EXPECTED_REVIEW_LEAD_SHA = _SYNC_MOD["PINNED_COMMIT_SHA"]
+EXPECTED_GITHUB_REPO = _SYNC_MOD["GITHUB_REPO"]
 EXPECTED_REVIEW_LEAD_SKILLS = {
     "egm-scion-runtime": "adapters/scion/skills/egm-scion-runtime",
     "egm-review": "skills/egm-review",
@@ -55,7 +69,7 @@ EXPECTED_DRAFT_LEAD_SKILLS = {
 }
 ALLOWED_LEAD_SKILL_ENTRY_KEYS = {"uri", "optional", "as"}
 PINNED_GITHUB_URI_RE = re.compile(
-    r"^https://github\.com/BrunoReboul/elephant-goldfish-model/tree/[0-9a-f]{40}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
+    rf"^https://github\.com/{re.escape(EXPECTED_GITHUB_REPO)}/tree/{re.escape(EXPECTED_REVIEW_LEAD_SHA)}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
 )
 
 ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
@@ -79,6 +93,7 @@ def _parse_canonical_agent(path: Path) -> tuple[dict, str]:
   assert isinstance(fm, dict), f"{path} frontmatter must be a mapping"
   body = "\n".join(lines[end_idx + 1:]).strip()
   return fm, body
+
 
 MIRRORED_RESOURCE_FILES = (
     "execution_instructions.md",
@@ -251,7 +266,9 @@ def test_review_lead_schema_and_uris(repo_root: Path) -> None:
   extracted_skills = {}
   sha_set = set()
 
-  uri_pattern = re.compile(r"^https://github\.com/BrunoReboul/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+  uri_pattern = re.compile(
+      rf"^https://github\.com/{re.escape(EXPECTED_GITHUB_REPO)}/tree/([0-9a-f]{{40}})/(.+)$"
+  )
 
   for entry in skills:
     assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
@@ -564,6 +581,7 @@ def test_runtime_store_and_boundary_invariants(repo_root: Path) -> None:
       ),
       "§5 human surface",
   )
+
 
 def _load_models_schema(repo_root: Path) -> dict:
   schema_path = repo_root / "adapters/scion/egm-models.schema.json"
@@ -1449,7 +1467,9 @@ def test_draft_lead_schema_and_uris(repo_root: Path) -> None:
   extracted_skills = {}
   sha_set = set()
 
-  uri_pattern = re.compile(r"^https://github\.com/BrunoReboul/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+  uri_pattern = re.compile(
+      rf"^https://github\.com/{re.escape(EXPECTED_GITHUB_REPO)}/tree/([0-9a-f]{{40}})/(.+)$"
+  )
 
   for entry in skills_list:
     assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
@@ -1747,3 +1767,500 @@ def test_draft_lead_recovery_and_churn(repo_root: Path) -> None:
       re.IGNORECASE,
   ), "Section 6 must explicitly ban (Recommended) option prefixes"
 
+
+def _snapshot_tree(root: Path) -> dict[str, tuple[str, object]]:
+  """Captures a recursive non-following snapshot of files, dirs, and symlinks."""
+  snap: dict[str, tuple[str, object]] = {}
+
+  def _walk(curr: Path) -> None:
+    for entry in sorted(curr.iterdir(), key=lambda p: p.name):
+      rel = entry.relative_to(root).as_posix()
+      if entry.is_symlink():
+        snap[rel] = ("symlink", str(entry.readlink()))
+      elif entry.is_dir():
+        snap[rel] = ("dir", None)
+        _walk(entry)
+      else:
+        snap[rel] = ("file", entry.read_bytes())
+
+  if root.is_dir() and not root.is_symlink():
+    _walk(root)
+  return snap
+
+
+def _copy_sync_repo(repo_root: Path, dest: Path) -> None:
+  for sub in ("agents", "resources", "skills", "adapters/scion"):
+    src = repo_root / sub
+    if src.exists():
+      shutil.copytree(src, dest / sub)
+
+
+def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
+  """Verify template generator idempotency, CRLF normalization, updates, and preflight safety."""
+  sync_templates = _SYNC_MOD["sync_templates"]
+  check_sync = _SYNC_MOD["check_sync"]
+  build_expected_files = _SYNC_MOD["build_expected_files"]
+  max_bytes = _SYNC_MOD["MAX_FILE_BYTES"]
+  assert max_bytes == MAX_FILE_BYTES
+
+  work = tmp_path / "idem"
+  _copy_sync_repo(repo_root, work)
+
+  # Repeated runs produce identical raw bytes across all 11 templates (22 files) and 9 mirrored resources
+  assert sync_templates(work) == []
+  snap_1 = _snapshot_tree(work / "adapters/scion")
+  expected_1 = build_expected_files(work)
+
+  assert sync_templates(work) == []
+  snap_2 = _snapshot_tree(work / "adapters/scion")
+  expected_2 = build_expected_files(work)
+  assert snap_1 == snap_2
+  assert expected_1 == expected_2
+  assert check_sync(work) == []
+
+  template_files = [
+      p for p in expected_1
+      if p.startswith("adapters/scion/templates/")
+  ]
+  resource_files = [
+      p for p in expected_1
+      if p.startswith("adapters/scion/skills/egm-scion-runtime/resources/")
+  ]
+  assert len(template_files) == 22
+  assert len(resource_files) == 9
+
+  for path_str, data in expected_1.items():
+    p = work / path_str
+    assert not p.is_symlink()
+    assert p.read_bytes() == data
+    assert len(data) <= max_bytes
+    assert b"\r" not in data
+
+  for res_rel in MIRRORED_RESOURCE_FILES:
+    canonical_norm = (
+        (work / "resources" / res_rel)
+        .read_bytes()
+        .replace(b"\r\n", b"\n")
+        .replace(b"\r", b"\n")
+    )
+    mirrored = (
+        work / "adapters/scion/skills/egm-scion-runtime/resources" / res_rel
+    ).read_bytes()
+    assert mirrored == canonical_norm
+    assert mirrored.endswith(b"\n") == canonical_norm.endswith(b"\n")
+
+  # CRLF inputs in canonical agents/*.md and resources/**/*.md normalize to pure LF outputs
+  crlf_agent = work / "agents/zoom_out.md"
+  crlf_agent.write_bytes(crlf_agent.read_bytes().replace(b"\n", b"\r\n"))
+  crlf_res = work / "resources/execution_instructions.md"
+  crlf_res.write_bytes(crlf_res.read_bytes().replace(b"\n", b"\r\n"))
+  sync_templates(work)
+  for rel in (
+      "adapters/scion/templates/egm-zoom-out/agents.md",
+      "adapters/scion/templates/egm-zoom-out/scion-agent.yaml",
+      "adapters/scion/skills/egm-scion-runtime/resources/execution_instructions.md",
+  ):
+    assert b"\r" not in (work / rel).read_bytes()
+  assert check_sync(work) == []
+
+  # CRLF in preserved lead agents.md normalizes to LF while preserving text content
+  preserved_lead = work / "adapters/scion/templates/egm-review/agents.md"
+  expected_lead_lf = preserved_lead.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+  preserved_lead.write_bytes(expected_lead_lf.replace(b"\n", b"\r\n"))
+  sync_templates(work)
+  after_lead_bytes = preserved_lead.read_bytes()
+  assert b"\r" not in after_lead_bytes
+  assert after_lead_bytes == expected_lead_lf
+  assert check_sync(work) == []
+
+  # CLI generate mode (without --check) runs idempotently and passes --check afterward
+  script_path = repo_root / "scripts/sync_scion_templates.py"
+  before_cli_gen = _snapshot_tree(work / "adapters/scion")
+  gen_res = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(work)],
+      capture_output=True,
+      text=True,
+  )
+  assert gen_res.returncode == 0
+  assert _snapshot_tree(work / "adapters/scion") == before_cli_gen
+  chk_res = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(work), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert chk_res.returncode == 0
+
+  # Updating a canonical persona prompt, a canonical resource, or passing a new 40-char SHA regenerates cleanly
+  updated_agent = work / "agents/zoom_out.md"
+  updated_agent.write_text(
+      "---\n"
+      "name: egm-zoom-out\n"
+      "description: Updated Zoom Out description for test.\n"
+      "license: Apache-2.0\n"
+      "---\n\n"
+      "# Updated Zoom Out Persona\n\nNew guidance.\n",
+      encoding="utf-8",
+  )
+  updated_res = work / "resources/formats/classic.md"
+  updated_res.write_text("# Updated Classic Format\n", encoding="utf-8")
+  new_sha = "1" * 40
+
+  sync_templates(work, sha=new_sha)
+  worker_yaml_cfg = yaml.safe_load(
+      (work / "adapters/scion/templates/egm-zoom-out/scion-agent.yaml").read_text(encoding="utf-8")
+  )
+  assert worker_yaml_cfg["description"] == "Updated Zoom Out description for test."
+  assert "# Updated Zoom Out Persona" in (work / "adapters/scion/templates/egm-zoom-out/agents.md").read_text(encoding="utf-8")
+  assert (work / "adapters/scion/skills/egm-scion-runtime/resources/formats/classic.md").read_text(encoding="utf-8") == "# Updated Classic Format\n"
+  for lead in EXPECTED_LEAD_TEMPLATES:
+    lead_cfg = yaml.safe_load(
+        (work / f"adapters/scion/templates/{lead}/scion-agent.yaml").read_text(encoding="utf-8")
+    )
+    assert all(new_sha in entry["uri"] for entry in lead_cfg["skills"])
+  assert check_sync(work, sha=new_sha) == []
+  assert any(i.rule == "sha-pin-drift" for i in check_sync(work))
+
+  # Extra stale template dir and stale resource subdir are pruned during sync
+  stale_tpl_dir = work / "adapters/scion/templates/egm-synthesizer"
+  stale_tpl_dir.mkdir(parents=True)
+  (stale_tpl_dir / "stale.md").write_text("stale", encoding="utf-8")
+  stale_res_dir = work / "adapters/scion/skills/egm-scion-runtime/resources/stale/nested"
+  stale_res_dir.mkdir(parents=True)
+  (stale_res_dir / "old.md").write_text("old", encoding="utf-8")
+  sync_templates(work, sha=new_sha)
+  assert not stale_tpl_dir.exists()
+  assert not (work / "adapters/scion/skills/egm-scion-runtime/resources/stale").exists()
+  assert check_sync(work, sha=new_sha) == []
+
+  # Missing preserved lead agents.md raises ValueError BEFORE mutating any file on disk
+  preflight_work = tmp_path / "preflight_missing_lead"
+  _copy_sync_repo(repo_root, preflight_work)
+  sync_templates(preflight_work)
+  sentinel_worker = preflight_work / "adapters/scion/templates/egm-style/agents.md"
+  sentinel_worker.write_text("unsynced sentinel", encoding="utf-8")
+  (preflight_work / "adapters/scion/templates/egm-review/agents.md").unlink()
+  before_missing = _snapshot_tree(preflight_work / "adapters/scion")
+  with pytest.raises(ValueError, match="Missing or invalid preserved lead"):
+    sync_templates(preflight_work)
+  assert _snapshot_tree(preflight_work / "adapters/scion") == before_missing
+
+  # Symlinked managed root raises ValueError BEFORE mutating any file on disk
+  symlink_work = tmp_path / "preflight_symlink_root"
+  _copy_sync_repo(repo_root, symlink_work)
+  outside_dir = tmp_path / "outside_templates"
+  outside_dir.mkdir()
+  shutil.rmtree(symlink_work / "adapters/scion/templates")
+  try:
+    (symlink_work / "adapters/scion/templates").symlink_to(outside_dir, target_is_directory=True)
+  except OSError:
+    pass
+  else:
+    before_symlink = _snapshot_tree(symlink_work / "adapters/scion")
+    with pytest.raises(ValueError, match=r"Symlink|Path outside root"):
+      sync_templates(symlink_work)
+    assert _snapshot_tree(symlink_work / "adapters/scion") == before_symlink
+    assert list(outside_dir.iterdir()) == []
+
+
+def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+  """Verifies sync_templates check mode, drift detection rules, and read-only safety invariants."""
+  sync_templates = _SYNC_MOD["sync_templates"]
+  check_sync = _SYNC_MOD["check_sync"]
+  pinned_sha = _SYNC_MOD["PINNED_COMMIT_SHA"]
+
+  def setup_copy(sub_name: str) -> Path:
+    copy_dir = tmp_path / sub_name
+    _copy_sync_repo(repo_root, copy_dir)
+    sync_templates(copy_dir)
+    return copy_dir
+
+  def assert_drift(copy_dir: Path, expected_path: str, expected_rule: str) -> None:
+    before = _snapshot_tree(copy_dir)
+    issues = check_sync(copy_dir)
+    assert _snapshot_tree(copy_dir) == before
+    assert any(i.path == expected_path and i.rule == expected_rule for i in issues), (
+        f"Expected ({expected_path!r}, {expected_rule!r}) in {issues}"
+    )
+    capsys.readouterr()
+    delegated = sync_templates(copy_dir, check=True)
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert delegated == issues
+    assert _snapshot_tree(copy_dir) == before
+
+  # 1. Idempotency right after sync: check_sync returns [] and is strictly read-only
+  base_dir = setup_copy("base_sync")
+  before_base = _snapshot_tree(base_dir)
+  assert check_sync(base_dir) == []
+  assert sync_templates(base_dir, check=True) == []
+  assert _snapshot_tree(base_dir) == before_base
+
+  # (a) persona-body-drift
+  copy_dir = setup_copy("drift_persona")
+  (copy_dir / "adapters/scion/templates/egm-comprehension/agents.md").write_text(
+      "corrupted persona body", encoding="utf-8"
+  )
+  assert_drift(copy_dir, "adapters/scion/templates/egm-comprehension/agents.md", "persona-body-drift")
+
+  # (b) yaml-schema-drift (worker and lead)
+  copy_dir = setup_copy("drift_yaml_worker")
+  (copy_dir / "adapters/scion/templates/egm-comprehension/scion-agent.yaml").write_text(
+      "schema_version: '99'\n", encoding="utf-8"
+  )
+  assert_drift(copy_dir, "adapters/scion/templates/egm-comprehension/scion-agent.yaml", "yaml-schema-drift")
+
+  copy_dir = setup_copy("drift_yaml_lead")
+  (copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml").write_text(
+      ":::invalid_yaml: [", encoding="utf-8"
+  )
+  assert_drift(copy_dir, "adapters/scion/templates/egm-review/scion-agent.yaml", "yaml-schema-drift")
+
+  # (c) sha-pin-drift
+  copy_dir = setup_copy("drift_sha")
+  lead_yaml = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  lead_yaml.write_text(
+      lead_yaml.read_text(encoding="utf-8").replace(pinned_sha, "b" * 40),
+      encoding="utf-8",
+  )
+  assert_drift(copy_dir, "adapters/scion/templates/egm-review/scion-agent.yaml", "sha-pin-drift")
+
+  # (d) resource-mirror-drift
+  copy_dir = setup_copy("drift_res")
+  (copy_dir / "adapters/scion/skills/egm-scion-runtime/resources/execution_instructions.md").write_text(
+      "drifted resource", encoding="utf-8"
+  )
+  assert_drift(
+      copy_dir,
+      "adapters/scion/skills/egm-scion-runtime/resources/execution_instructions.md",
+      "resource-mirror-drift",
+  )
+
+  # (e) lf-line-endings
+  copy_dir = setup_copy("drift_crlf")
+  crlf_file = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  crlf_file.write_bytes(crlf_file.read_bytes().replace(b"\n", b"\r\n"))
+  assert_drift(copy_dir, "adapters/scion/templates/egm-review/scion-agent.yaml", "lf-line-endings")
+
+  # (f) extra-file (file, extra template dir, extra resource dir)
+  copy_dir = setup_copy("drift_extra_file")
+  (copy_dir / "adapters/scion/templates/egm-review/extra.txt").write_text("extra", encoding="utf-8")
+  assert_drift(copy_dir, "adapters/scion/templates/egm-review/extra.txt", "extra-file")
+
+  copy_dir = setup_copy("drift_extra_tpl_dir")
+  (copy_dir / "adapters/scion/templates/egm-synthesizer").mkdir()
+  assert_drift(copy_dir, "adapters/scion/templates/egm-synthesizer", "extra-file")
+
+  copy_dir = setup_copy("drift_extra_res_dir")
+  (copy_dir / "adapters/scion/skills/egm-scion-runtime/resources/stale_dir").mkdir()
+  assert_drift(copy_dir, "adapters/scion/skills/egm-scion-runtime/resources/stale_dir", "extra-file")
+
+  # (g) missing-file
+  copy_dir = setup_copy("drift_missing")
+  (copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml").unlink()
+  assert_drift(copy_dir, "adapters/scion/templates/egm-review/scion-agent.yaml", "missing-file")
+
+  # (h) symlink-forbidden (file symlink and symlinked managed root including dangling)
+  copy_dir = setup_copy("drift_symlink_file")
+  target_file = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  target_file.unlink()
+  try:
+    target_file.symlink_to(copy_dir / "adapters/scion/skills/egm-scion-runtime/SKILL.md")
+  except OSError:
+    pass
+  else:
+    assert_drift(copy_dir, "adapters/scion/templates/egm-review/scion-agent.yaml", "symlink-forbidden")
+
+  copy_dir = setup_copy("drift_symlink_root")
+  shutil.rmtree(copy_dir / "adapters/scion")
+  try:
+    (copy_dir / "adapters/scion").symlink_to(tmp_path / "nonexistent_target", target_is_directory=True)
+  except OSError:
+    pass
+  else:
+    assert_drift(copy_dir, "adapters/scion", "symlink-forbidden")
+
+  # (i) forked-skill
+  copy_dir = setup_copy("drift_fork")
+  fork_dir = copy_dir / "adapters/scion/skills/some-custom-skill"
+  fork_dir.mkdir(parents=True, exist_ok=True)
+  (fork_dir / "SKILL.md").write_text("---\nname: some-custom-skill\n---\nbody", encoding="utf-8")
+  assert_drift(copy_dir, "adapters/scion/skills/some-custom-skill", "forked-skill")
+
+  # Test invalid / empty sha values via Python API and CLI without mutating tree
+  script_path = repo_root / "scripts/sync_scion_templates.py"
+  for bad_sha in ("", "HEAD", "a" * 39, "A" * 40, "１" * 40):
+    with pytest.raises(ValueError):
+      check_sync(base_dir, sha=bad_sha)
+    cli_bad = subprocess.run(
+        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--sha", bad_sha],
+        capture_output=True,
+        text=True,
+    )
+    assert cli_bad.returncode == 1
+    assert _snapshot_tree(base_dir) == before_base
+
+  # Verify CLI --check mode via subprocess reports both path and rule and stays read-only
+  drifted_copy = setup_copy("cli_drift")
+  (drifted_copy / "adapters/scion/templates/egm-review/scion-agent.yaml").unlink()
+  before_cli_drift = _snapshot_tree(drifted_copy)
+  res = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(drifted_copy), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert res.returncode == 1
+  assert "adapters/scion/templates/egm-review/scion-agent.yaml" in res.stderr
+  assert "missing-file" in res.stderr
+  assert _snapshot_tree(drifted_copy) == before_cli_drift
+
+  ok_copy = setup_copy("cli_ok")
+  before_cli_ok = _snapshot_tree(ok_copy)
+  res_ok = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(ok_copy), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert res_ok.returncode == 0
+  assert _snapshot_tree(ok_copy) == before_cli_ok
+
+  # (j) max-file-size (> 4 MiB) on preserved lead agents.md and mirrored resource
+  oversize_lead = setup_copy("drift_oversize_lead")
+  lead_rel = "adapters/scion/templates/egm-review/agents.md"
+  (oversize_lead / lead_rel).write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+  before_oversize_lead = _snapshot_tree(oversize_lead)
+  oversize_issues = check_sync(oversize_lead)
+  assert any(i.path == lead_rel and i.rule == "max-file-size" for i in oversize_issues)
+  assert not any(i.path == lead_rel and i.rule == "extra-file" for i in oversize_issues)
+  cli_oversize = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(oversize_lead), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert cli_oversize.returncode == 1
+  assert "max-file-size" in cli_oversize.stderr
+  assert _snapshot_tree(oversize_lead) == before_oversize_lead
+
+  oversize_res = setup_copy("drift_oversize_res")
+  res_rel = "adapters/scion/skills/egm-scion-runtime/resources/execution_instructions.md"
+  (oversize_res / res_rel).write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+  assert_drift(oversize_res, res_rel, "max-file-size")
+
+  # (k) malformed canonical YAML frontmatter exits 1 cleanly without Traceback or disk mutation
+  bad_agent_yaml = setup_copy("bad_agent_yaml")
+  (bad_agent_yaml / "agents/zoom_out.md").write_text("---\nname: [unclosed\n---\nbody\n", encoding="utf-8")
+  before_bad_agent = _snapshot_tree(bad_agent_yaml)
+  cli_bad_agent = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(bad_agent_yaml), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert cli_bad_agent.returncode == 1
+  assert "zoom_out.md" in cli_bad_agent.stderr
+  assert "Traceback" not in cli_bad_agent.stderr
+  assert _snapshot_tree(bad_agent_yaml) == before_bad_agent
+
+  bad_skill_yaml = setup_copy("bad_skill_yaml")
+  (bad_skill_yaml / "skills/egm-review/SKILL.md").write_text("---\nname: [unclosed\n---\nbody\n", encoding="utf-8")
+  before_bad_skill = _snapshot_tree(bad_skill_yaml)
+  cli_bad_skill = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(bad_skill_yaml), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert cli_bad_skill.returncode == 1
+  assert "SKILL.md" in cli_bad_skill.stderr
+  assert "Traceback" not in cli_bad_skill.stderr
+  assert _snapshot_tree(bad_skill_yaml) == before_bad_skill
+
+  # (l) preserved lead agents.md and egm-scion-runtime/SKILL.md CRLF and missing-file drift
+  preserved_crlf = setup_copy("drift_preserved_crlf")
+  runtime_skill_rel = "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  for rel in (lead_rel, runtime_skill_rel):
+    p = preserved_crlf / rel
+    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+  before_preserved_crlf = _snapshot_tree(preserved_crlf)
+  crlf_issues = check_sync(preserved_crlf)
+  assert _snapshot_tree(preserved_crlf) == before_preserved_crlf
+  assert any(i.path == lead_rel and i.rule == "lf-line-endings" for i in crlf_issues)
+  assert any(i.path == runtime_skill_rel and i.rule == "lf-line-endings" for i in crlf_issues)
+  assert not any(i.rule in ("persona-body-drift", "resource-mirror-drift") for i in crlf_issues)
+
+  preserved_missing = setup_copy("drift_preserved_missing")
+  (preserved_missing / lead_rel).unlink()
+  (preserved_missing / runtime_skill_rel).unlink()
+  before_preserved_missing = _snapshot_tree(preserved_missing)
+  missing_issues = check_sync(preserved_missing)
+  assert _snapshot_tree(preserved_missing) == before_preserved_missing
+  assert any(i.path == lead_rel and i.rule == "missing-file" for i in missing_issues)
+  assert any(i.path == runtime_skill_rel and i.rule == "missing-file" for i in missing_issues)
+
+  # (m) symlinked --repo-root ancestor succeeds for both check_sync and sync_templates
+  symlink_ancestor_copy = setup_copy("symlink_ancestor_target")
+  link_root = tmp_path / "symlink_to_work"
+  try:
+    link_root.symlink_to(symlink_ancestor_copy, target_is_directory=True)
+  except OSError:
+    pass
+  else:
+    assert check_sync(link_root) == []
+    assert sync_templates(link_root) == []
+    assert check_sync(link_root) == []
+
+  # (n) invalid --repo rejection via Python API and CLI without mutating disk
+  for bad_repo in ("", "no-slash", "a/b/c", "../evil"):
+    with pytest.raises(ValueError):
+      check_sync(base_dir, repo=bad_repo)
+    cli_bad_repo = subprocess.run(
+        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--repo", bad_repo],
+        capture_output=True,
+        text=True,
+    )
+    assert cli_bad_repo.returncode == 1
+    assert _snapshot_tree(base_dir) == before_base
+
+
+def test_ci_runs_scion_check(repo_root: Path) -> None:
+  """Asserts that .gitattributes and tests.yml enforce Scion template checks."""
+  gitattributes = repo_root / ".gitattributes"
+  assert gitattributes.is_file()
+  content = gitattributes.read_text(encoding="utf-8")
+  assert "adapters/scion/** text eol=lf" in content
+  assert "resources/** text eol=lf" in content
+
+  tests_yml = repo_root / ".github/workflows/tests.yml"
+  assert tests_yml.is_file()
+  wf = yaml.safe_load(tests_yml.read_text(encoding="utf-8"))
+  os_matrix = wf["jobs"]["unit"]["strategy"]["matrix"]["os"]
+  assert "ubuntu-24.04" in os_matrix
+  assert "windows-2025" in os_matrix
+
+  steps = wf["jobs"]["unit"]["steps"]
+  pip_idx = None
+  pytest_idx = None
+  check_idx = None
+  for idx, step in enumerate(steps):
+    run_val = step.get("run", "")
+    if "requirements/ci-test.txt" in run_val:
+      pip_idx = idx
+    if "pytest tests/unit" in run_val:
+      pytest_idx = idx
+    if "sync_scion_templates.py --check" in run_val:
+      check_idx = idx
+      assert step.get("shell") == "bash"
+
+  assert pip_idx is not None
+  assert pytest_idx is not None
+  assert check_idx is not None
+  assert pip_idx < check_idx < pytest_idx
+
+  start = time.time()
+  res = subprocess.run(
+      [sys.executable, str(repo_root / "scripts/sync_scion_templates.py"), "--check"],
+      cwd=repo_root,
+      capture_output=True,
+      text=True,
+      timeout=10,
+  )
+  elapsed = time.time() - start
+  assert res.returncode == 0
+  assert elapsed < 10.0
