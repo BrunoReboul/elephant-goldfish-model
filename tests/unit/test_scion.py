@@ -2899,3 +2899,192 @@ def test_packaging_non_regression(repo_root: Path, tmp_path: Path) -> None:
   _validate_scion_templates_schema(repo_root)
   _validate_scion_boundaries_and_sha_pins(repo_root)
   assert time.monotonic() - t0 <= 10.0
+
+
+def test_scion_doc_completeness(repo_root: Path) -> None:
+  """Verifies docs/scion.md exists, meets size/format bounds, and covers all required Scion invariants."""
+  doc_path = repo_root / "docs/scion.md"
+  assert doc_path.is_file()
+  assert not doc_path.is_symlink()
+  raw_bytes = doc_path.read_bytes()
+  assert len(raw_bytes) <= MAX_FILE_BYTES
+  text = doc_path.read_text(encoding="utf-8")
+  assert "/tmp" not in text
+  for secret_pat in [
+      r"sk-[a-zA-Z0-9]{20,}",
+      r"AIza[0-9A-Za-z-_]{35}",
+      r"ghp_[a-zA-Z0-9]{36}",
+      r"ya29\.[0-9A-Za-z-_]+",
+      r"BEGIN PRIVATE KEY",
+  ]:
+    assert not re.search(secret_pat, text)
+
+  # Check key topic coverages
+  for token in [
+      "Phase 1 Experimental",
+      "Phase 2 Supported",
+      "egm-brainstorm",
+      "egm-draft",
+      "egm-review",
+      "egm-codebase-details",
+      "egm-comprehension",
+      "egm-design",
+      "egm-implementation-readiness",
+      "egm-inventive-catalyst",
+      "egm-structural",
+      "egm-style",
+      "egm-zoom-out",
+      "scion templates import-url",
+      "Load Templates",
+      "scion templates sync",
+      "scion start --upload-template",
+      "scion templates list",
+      "scion templates show",
+      "Shared workspace",
+      "Git repo",
+      "Empty per-agent",
+      "/scion-volumes/scratchpad/egm/",
+      "EGM_STORE",
+      "briefs/",
+      "inbox/",
+      "openspec/",
+      "egm-models.yaml",
+      "publishers/",
+      "Roles-Not-Models",
+      "--harness-config",
+      "--model",
+      "preflight",
+      "Reviewer Provenance",
+      "Degraded Diversity",
+      "Step 6.3",
+      "Drafting-Only Execution Rules",
+      "egm-bootstrap",
+      "egm-drift-report",
+      "egm-lite",
+      "egm-resolve",
+      "egm-review-loop",
+      "vX.Y.Z",
+      "scripts/sync_scion_templates.py --check",
+      "PINNED_COMMIT_SHA",
+      "GITHUB_REPO",
+      "fallback",
+      "Zero-Runnable-Harness",
+      "same-context Goldfish critique",
+      ".scion/templates/",
+      "Backup",
+      "Rollback",
+      "Rung 1",
+      "Rung 2",
+      "Rung 3",
+      "Rung 4",
+  ]:
+    assert token in text, f"Missing required token in docs/scion.md: {token}"
+
+
+def test_harnesses_doc_scion_entry(repo_root: Path) -> None:
+  """Verifies docs/harnesses.md Scion entries, status, and pack-safe links."""
+  doc_path = repo_root / "docs/harnesses.md"
+  assert doc_path.is_file()
+  assert not doc_path.is_symlink()
+  raw_bytes = doc_path.read_bytes()
+  assert len(raw_bytes) <= MAX_FILE_BYTES
+  text = doc_path.read_text(encoding="utf-8")
+
+  scion_url = "https://github.com/google/elephant-goldfish-model/blob/main/docs/scion.md"
+  assert scion_url in text
+  for bad_rel in ("](scion.md", "](./scion.md", "](docs/scion.md", "](../docs/scion.md"):
+    assert bad_rel not in text, f"Forbidden relative link to scion.md: {bad_rel}"
+
+  def _section(heading: str) -> str:
+    marker = f"\n## {heading}\n"
+    assert marker in text, f"Missing section: ## {heading}"
+    return text.split(marker, 1)[1].split("\n## ", 1)[0]
+
+  install_sec = _section("Install")
+  assert "| Scion |" in install_sec
+  assert "scion templates import-url" in install_sec
+  assert "Load Templates" in install_sec
+  assert scion_url in install_sec
+
+  manifests_sec = _section("Manifests")
+  assert "| Scion |" in manifests_sec
+  assert "adapters/scion/templates/*/scion-agent.yaml" in manifests_sec
+  assert "egm-scion-runtime" in manifests_sec
+  assert "adapters/scion/templates/egm-" in manifests_sec
+
+  delegation_sec = _section("Delegation")
+  assert "| Scion |" in delegation_sec
+  assert "scion start" in delegation_sec
+  assert "11 role templates" in delegation_sec
+  assert "egm-synthesizer" in delegation_sec
+  assert "egm-bootstrap-orchestrator" in delegation_sec
+
+  artifact_sec = _section("Artifact Directory")
+  assert "Scion" in artifact_sec
+  assert "/scion-volumes/scratchpad/egm/" in artifact_sec
+  assert "$EGM_STORE" in artifact_sec
+  assert "openspec/" in artifact_sec
+
+  support_sec = _section("Support Status & Contributing Other Harnesses")
+  assert "**Scion**" in support_sec
+  assert "Phase 1 Experimental" in support_sec
+  assert "egm-brainstorm" in support_sec
+  assert "egm-draft" in support_sec
+  assert "egm-review" in support_sec
+  assert "two harnesses" in support_sec
+  assert "scion templates sync" in support_sec
+  assert "project scope" in support_sec or "project-scope" in support_sec
+  assert scion_url in support_sec
+  assert "https://github.com/google/elephant-goldfish-model/blob/main/TESTING.md#harness-test-record" in support_sec
+
+
+def test_testing_md_scion_record(repo_root: Path) -> None:
+  """Verifies TESTING.md Scion verification playbook and harness test record."""
+  testing_path = repo_root / "TESTING.md"
+  assert testing_path.is_file()
+  assert not testing_path.is_symlink()
+  raw_bytes = testing_path.read_bytes()
+  assert len(raw_bytes) <= MAX_FILE_BYTES
+  text = testing_path.read_text(encoding="utf-8")
+
+  def _section(heading: str) -> str:
+    marker = f"\n## {heading}\n"
+    assert marker in text, f"Missing section: ## {heading}"
+    return text.split(marker, 1)[1].split("\n## ", 1)[0]
+
+  scion_adapter_sec = _section("Scion Adapter Verification")
+  assert "python3 scripts/sync_scion_templates.py --check" in scion_adapter_sec
+  assert "pytest tests/unit/test_scion.py" in scion_adapter_sec
+  assert "Rung 1: Provision Smoke" in scion_adapter_sec or "Provision Smoke" in scion_adapter_sec
+  assert "Rung 2: Harness Preflight" in scion_adapter_sec or "Harness Preflight" in scion_adapter_sec
+  assert "Rung 3" in scion_adapter_sec and "egm-brainstorm" in scion_adapter_sec and "egm-draft" in scion_adapter_sec and "egm-review" in scion_adapter_sec
+  assert "Rung 4" in scion_adapter_sec or "Dogfood" in scion_adapter_sec
+  assert "[Scion guide](docs/scion.md)" in scion_adapter_sec
+
+  # Locate Harness Test Record table and find Scion row
+  harness_record_sec = _section("Harness Test Record")
+  lines = harness_record_sec.splitlines()
+  scion_row = None
+  for line in lines:
+    if line.startswith("| Scion |"):
+      scion_row = line
+      break
+  assert scion_row is not None, "Missing Scion row in TESTING.md ## Harness Test Record table"
+
+  # Split pipe-delimited cells (ignoring leading/trailing empty cells from outer pipes)
+  cells = [c.strip() for c in scion_row.split("|")[1:-1]]
+  assert len(cells) == 10, f"Expected exactly 10 columns in Scion harness test record row, got {len(cells)}: {cells}"
+
+  # Columns: Harness | Version | Date | Install | Brainstorm | Draft | Review | Parent-turn isolation | Instruction-file exclusion | Notes
+  assert cells[0] == "Scion"
+  assert "Phase 1 Experimental" in cells[1]
+  assert len(cells[2]) > 0  # Date is non-empty
+  assert cells[3] == "Not run"
+  assert cells[4] == "Not run"
+  assert cells[5] == "Not run"
+  assert cells[6] == "Not run"
+  assert cells[7] == "Not tested"
+  assert cells[8] == "Not tested"
+  assert "scripts/sync_scion_templates.py --check" in cells[9]
+  assert "pytest tests/unit/test_scion.py" in cells[9]
+  assert "[Scion guide](docs/scion.md)" in cells[9]
