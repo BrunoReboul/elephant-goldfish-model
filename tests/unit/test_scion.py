@@ -791,8 +791,8 @@ def test_models_yaml_schema(repo_root: Path) -> None:
   for r_name in roles.keys():
     _resolve_model_role(r_name, config)
 
-  # Assert every custom non-standard key in config["roles"] (any key not in the standard 8 Goldfish workers + 3 leads + egm-brainstorm) is referenced by at least one alias value in config["roles"]
-  standard_roles = set(EXPECTED_GOLDFISH_WORKERS.keys()) | {"egm-review", "egm-brainstorm"}
+  # Assert every custom non-standard key in config["roles"] (any key not in the standard 8 Goldfish workers + 3 leads) is referenced by at least one alias value in config["roles"]
+  standard_roles = set(EXPECTED_GOLDFISH_WORKERS.keys()) | set(EXPECTED_LEAD_TEMPLATES)
   custom_roles = [k for k in roles.keys() if k not in standard_roles]
   all_alias_values = {v for v in roles.values() if isinstance(v, str)}
   for cr in custom_roles:
@@ -1371,6 +1371,55 @@ def test_brainstorm_lead_workflow_and_handoff(repo_root: Path) -> None:
   )
 
 
+def test_brainstorm_lead_failure_recovery(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-brainstorm/agents.md enforces preflight, failure recovery, provenance, and teardown ordering."""
+  agents_path = repo_root / "adapters/scion/templates/egm-brainstorm/agents.md"
+  assert agents_path.exists(), "agents.md must exist"
+  raw = agents_path.read_text(encoding="utf-8")
+
+  # Zero /tmp strings
+  assert "/tmp" not in raw, "agents.md must not contain literal /tmp"
+
+  # Preflight, Failure Recovery & Provenance checks
+  _assert_tokens(
+      raw,
+      (
+          "Shared Store & Missing-Store Halt",
+          "HALT immediately before launching any worker container",
+          "<store>/egm-models.yaml",
+          "<store>/<program>/preflight.md",
+          "scion schedule create",
+          "delete active schedules before any halt, stand-down, or close",
+          "Strict 3-Step Collection, Dropped-Message Recovery & Teardown Order",
+          "scion look <agent> --full --plain",
+          "scion delete <agent>",
+          "Single Crash Retry & Degraded-Diversity Fallback",
+          "-retry",
+          "UNAVAILABLE",
+          "fallback",
+          "panels.brainstorm",
+          "panels.default",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+          "Zero-Runnable-Harness Hard Halt",
+          "HALT unconditionally",
+          "NEVER run same-context Goldfish critique",
+          "scion harness-config list",
+          "Model Garden",
+      ),
+      "egm-brainstorm preflight & failure recovery tokens",
+  )
+
+  # Verify strict 3-step teardown ordering: reading inbox before scion look before scion delete
+  recovery_section = _section(raw, "Strict 3-Step Collection", "Single Crash Retry")
+  idx_inbox = recovery_section.index("<store>/<program>/inbox/<agent>.md")
+  idx_look = recovery_section.index("scion look <agent> --full --plain")
+  idx_delete = recovery_section.index("scion delete <agent>")
+  assert idx_inbox < idx_look < idx_delete, "Strict 3-step recovery order must be inbox read -> scion look -> scion delete"
+
+
 def test_draft_lead_schema_and_uris(repo_root: Path) -> None:
   """Verifies egm-draft template layout, manifest schema, and pinned GitHub URIs."""
   draft_dir = repo_root / "adapters/scion/templates/egm-draft"
@@ -1427,6 +1476,10 @@ def test_draft_lead_schema_and_uris(repo_root: Path) -> None:
 
   assert not (draft_dir / "skills").exists(), "egm-draft must not contain a local skills directory"
 
+  for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
+    if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
+      pytest.fail(f"Forked canonical skill found under adapters/scion/skills/: {skill_dir.name}")
+
 
 def test_draft_lead_step63_handoff(repo_root: Path) -> None:
   """Verifies adapters/scion/templates/egm-draft/agents.md contains sections 1-4 and strict step 6.3 review handoff mechanics."""
@@ -1449,7 +1502,7 @@ def test_draft_lead_step63_handoff(repo_root: Path) -> None:
 
   # Verify sections 1-4 headings in order
   headings = [line.strip() for line in raw.splitlines() if line.startswith("## ")]
-  assert headings == [
+  assert headings[:4] == [
       "## 1. Role & Runtime Bootstrap",
       "## 2. Iterative Drafting Workflow (Steps 1–6.2)",
       "## 3. Step 6.3 Rule Exit & In-Container egm-review Auto-Launch",
@@ -1511,4 +1564,123 @@ def test_draft_lead_step63_handoff(repo_root: Path) -> None:
   idx_exit = raw.index("Drafting-Only Execution Rules")
   idx_review = raw.index("egm-review/SKILL.md")
   assert idx_exit < idx_review, "Drafting-Only Execution Rules exit must be announced strictly before egm-review SKILL.md reference"
+
+
+def test_draft_lead_recovery_and_churn(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-draft/agents.md enforces recovery, provenance, OpenSpec matrix, churn escalation, and store boundaries."""
+  agents_path = repo_root / "adapters/scion/templates/egm-draft/agents.md"
+  assert agents_path.is_file() and not agents_path.is_symlink(), f"{agents_path} must exist as a regular file"
+  content = agents_path.read_text(encoding="utf-8")
+
+  assert not content.startswith("---"), "agents.md must not contain YAML frontmatter"
+  assert len(content.encode("utf-8")) <= MAX_BODY_BYTES
+  assert len(content.encode("utf-8")) <= MAX_FILE_BYTES
+  assert "/tmp" not in content
+  assert "--template" not in content
+
+  # Zero broken relative markdown links outside code blocks / backticks
+  clean_content = re.sub(r"```[\s\S]*?```", "", content)
+  clean_content = re.sub(r"`[^`]*`", "", clean_content)
+  for match in re.finditer(r"\[([^\]]+)\]\(([^\)]+)\)", clean_content):
+    target = match.group(2).strip()
+    assert target.startswith(("http://", "https://", "#")), (
+        f"Unexpected relative markdown link in agents.md: {target!r}"
+    )
+
+  # All 6 section headings present in order
+  expected_headings = [
+      "## 1. Role & Runtime Bootstrap",
+      "## 2. Iterative Drafting Workflow (Steps 1–6.2)",
+      "## 3. Step 6.3 Rule Exit & In-Container egm-review Auto-Launch",
+      "## 4. Embedded Review Preflight, Flat Goldfish Dispatch & In-Context Resolution",
+      "## 5. Worker Failure Recovery, Provenance Disclosure & Review-Loop Churn Escalation",
+      "## 6. Human Surface, Store Boundaries & Turn Signaling",
+  ]
+  actual_headings = [line.strip() for line in content.splitlines() if line.startswith("## ")]
+  assert actual_headings == expected_headings
+
+  section_5 = _section(
+      content,
+      "## 5. Worker Failure Recovery, Provenance Disclosure & Review-Loop Churn Escalation",
+      "## 6. Human Surface, Store Boundaries & Turn Signaling",
+  )
+
+  # Section 5 strict 3-step teardown ordering: inbox read -> scion look -> scion delete
+  teardown_sub = _section(section_5, "Strict 3-Step Collection", "Single Crash Retry")
+  idx_inbox = teardown_sub.index("<store>/<program>/inbox/<agent>.md")
+  idx_look = teardown_sub.index("scion look <agent> --full --plain")
+  idx_delete = teardown_sub.index("scion delete <agent>")
+  assert idx_inbox < idx_look < idx_delete, "Section 5 teardown must be inbox read -> scion look --full --plain -> scion delete"
+
+  # Section 5 recovery, fallback, zero-harness halt, and provenance tokens
+  _assert_tokens(
+      section_5,
+      (
+          "-retry",
+          "<= 500",
+          "UNAVAILABLE",
+          "fallback",
+          "panels.draft",
+          "panels.review",
+          "panels.default",
+          "completed (fallback)",
+          "egm-review-loop",
+          "HALT unconditionally",
+          "NEVER run same-context Goldfish critique",
+          "scion harness-config list",
+          "Model Garden",
+          "<store>/egm-models.yaml",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+          "<= 2000",
+      ),
+      "egm-draft Section 5 recovery and provenance tokens",
+  )
+
+  # OpenSpec Missing-CLI Matrix tokens
+  _assert_tokens(
+      section_5,
+      (
+          "openspec/changes/<slug>/",
+          "npm install -g @fission-ai/openspec@^1.2.0",
+          "DegradedSemanticOnly",
+          "CLI validation skipped",
+          'schema != "spec-driven"',
+          "halt unconditionally",
+      ),
+      "egm-draft Section 5 OpenSpec Missing-CLI Matrix tokens",
+  )
+
+  # Review-loop churn & 5-round cap escalation tokens
+  _assert_tokens(
+      section_5,
+      (
+          "churn",
+          "5-round",
+          "not run",
+          "accept",
+          "continue past the cap",
+          "return the document to drafting",
+          "sciontool status ask_user",
+          "scion message",
+      ),
+      "egm-draft Section 5 churn and cap escalation tokens",
+  )
+
+  # Section 6 store boundaries & turn signaling tokens
+  section_6 = content[content.index("## 6. Human Surface, Store Boundaries & Turn Signaling"):]
+  _assert_tokens(
+      section_6,
+      (
+          "single writer",
+          "outside",
+          "openspec/",
+          "scion schedule create",
+          "sciontool status",
+          "(Recommended)",
+      ),
+      "egm-draft Section 6 store boundaries and turn signaling tokens",
+  )
 
