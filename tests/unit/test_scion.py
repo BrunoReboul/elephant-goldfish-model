@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 import pytest
 import yaml
@@ -1880,6 +1881,7 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
       [sys.executable, str(script_path), "--repo-root", str(work)],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert gen_res.returncode == 0
   assert _snapshot_tree(work / "adapters/scion") == before_cli_gen
@@ -1887,6 +1889,7 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
       [sys.executable, str(script_path), "--repo-root", str(work), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert chk_res.returncode == 0
 
@@ -1966,12 +1969,16 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   """Verifies sync_templates check mode, drift detection rules, and read-only safety invariants."""
   sync_templates = _SYNC_MOD["sync_templates"]
   check_sync = _SYNC_MOD["check_sync"]
+  sync_main = _SYNC_MOD["main"]
   pinned_sha = _SYNC_MOD["PINNED_COMMIT_SHA"]
+
+  base_synced = tmp_path / "_base_synced"
+  _copy_sync_repo(repo_root, base_synced)
+  sync_templates(base_synced)
 
   def setup_copy(sub_name: str) -> Path:
     copy_dir = tmp_path / sub_name
-    _copy_sync_repo(repo_root, copy_dir)
-    sync_templates(copy_dir)
+    shutil.copytree(base_synced, copy_dir)
     return copy_dir
 
   def assert_drift(copy_dir: Path, expected_path: str, expected_rule: str) -> None:
@@ -2091,12 +2098,11 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   for bad_sha in ("", "HEAD", "a" * 39, "A" * 40, "１" * 40):
     with pytest.raises(ValueError):
       check_sync(base_dir, sha=bad_sha)
-    cli_bad = subprocess.run(
-        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--sha", bad_sha],
-        capture_output=True,
-        text=True,
-    )
-    assert cli_bad.returncode == 1
+    capsys.readouterr()
+    rc_bad_sha = sync_main(["--repo-root", str(base_dir), "--check", "--sha", bad_sha])
+    captured_bad_sha = capsys.readouterr()
+    assert rc_bad_sha == 1
+    assert captured_bad_sha.err
     assert _snapshot_tree(base_dir) == before_base
 
   # Verify CLI --check mode via subprocess reports both path and rule and stays read-only
@@ -2107,6 +2113,7 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
       [sys.executable, str(script_path), "--repo-root", str(drifted_copy), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert res.returncode == 1
   assert "adapters/scion/templates/egm-review/scion-agent.yaml" in res.stderr
@@ -2119,6 +2126,7 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
       [sys.executable, str(script_path), "--repo-root", str(ok_copy), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert res_ok.returncode == 0
   assert _snapshot_tree(ok_copy) == before_cli_ok
@@ -2131,13 +2139,11 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   oversize_issues = check_sync(oversize_lead)
   assert any(i.path == lead_rel and i.rule == "max-file-size" for i in oversize_issues)
   assert not any(i.path == lead_rel and i.rule == "extra-file" for i in oversize_issues)
-  cli_oversize = subprocess.run(
-      [sys.executable, str(script_path), "--repo-root", str(oversize_lead), "--check"],
-      capture_output=True,
-      text=True,
-  )
-  assert cli_oversize.returncode == 1
-  assert "max-file-size" in cli_oversize.stderr
+  capsys.readouterr()
+  rc_oversize = sync_main(["--repo-root", str(oversize_lead), "--check"])
+  captured_oversize = capsys.readouterr()
+  assert rc_oversize == 1
+  assert "max-file-size" in captured_oversize.err
   assert _snapshot_tree(oversize_lead) == before_oversize_lead
 
   oversize_res = setup_copy("drift_oversize_res")
@@ -2153,6 +2159,7 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
       [sys.executable, str(script_path), "--repo-root", str(bad_agent_yaml), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert cli_bad_agent.returncode == 1
   assert "zoom_out.md" in cli_bad_agent.stderr
@@ -2162,14 +2169,12 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   bad_skill_yaml = setup_copy("bad_skill_yaml")
   (bad_skill_yaml / "skills/egm-review/SKILL.md").write_text("---\nname: [unclosed\n---\nbody\n", encoding="utf-8")
   before_bad_skill = _snapshot_tree(bad_skill_yaml)
-  cli_bad_skill = subprocess.run(
-      [sys.executable, str(script_path), "--repo-root", str(bad_skill_yaml), "--check"],
-      capture_output=True,
-      text=True,
-  )
-  assert cli_bad_skill.returncode == 1
-  assert "SKILL.md" in cli_bad_skill.stderr
-  assert "Traceback" not in cli_bad_skill.stderr
+  capsys.readouterr()
+  rc_bad_skill = sync_main(["--repo-root", str(bad_skill_yaml), "--check"])
+  captured_bad_skill = capsys.readouterr()
+  assert rc_bad_skill == 1
+  assert "SKILL.md" in captured_bad_skill.err
+  assert "Traceback" not in captured_bad_skill.err
   assert _snapshot_tree(bad_skill_yaml) == before_bad_skill
 
   # (l) preserved lead agents.md and egm-scion-runtime/SKILL.md CRLF and missing-file drift
@@ -2210,12 +2215,11 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   for bad_repo in ("", "no-slash", "a/b/c", "../evil"):
     with pytest.raises(ValueError):
       check_sync(base_dir, repo=bad_repo)
-    cli_bad_repo = subprocess.run(
-        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--repo", bad_repo],
-        capture_output=True,
-        text=True,
-    )
-    assert cli_bad_repo.returncode == 1
+    capsys.readouterr()
+    rc_bad_repo = sync_main(["--repo-root", str(base_dir), "--check", "--repo", bad_repo])
+    captured_bad_repo = capsys.readouterr()
+    assert rc_bad_repo == 1
+    assert captured_bad_repo.err
     assert _snapshot_tree(base_dir) == before_base
 
 
@@ -2264,3 +2268,634 @@ def test_ci_runs_scion_check(repo_root: Path) -> None:
   elapsed = time.time() - start
   assert res.returncode == 0
   assert elapsed < 10.0
+
+
+def _check_symlink_rejection(
+    case: Path, agents_path: Path, target_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  agents_path.unlink()
+  try:
+    agents_path.symlink_to(target_file)
+  except OSError:
+    agents_path.write_text("symlink fallback placeholder", encoding="utf-8")
+    with monkeypatch.context() as mp:
+      orig = Path.is_symlink
+      mp.setattr(Path, "is_symlink", lambda self: self == agents_path or orig(self))
+      with pytest.raises(ValueError, match="Symlink"):
+        _validate_scion_templates_schema(case)
+  else:
+    with pytest.raises(ValueError, match="Symlink"):
+      _validate_scion_templates_schema(case)
+
+
+def _validate_scion_templates_schema(root: Path) -> None:
+  """Validates scion templates, schema keys, forbidden items, and structural constraints."""
+  templates_root = root / "adapters/scion/templates"
+  if not templates_root.is_dir() or templates_root.is_symlink():
+    raise ValueError(f"Invalid templates root: {templates_root}")
+  
+  # Check zero loose files directly in templates_root
+  for child in templates_root.iterdir():
+    if child.is_file() or child.is_symlink():
+      raise ValueError(f"Loose file or symlink in templates root: {child}")
+
+  expected_subdirs = set(EXPECTED_LEAD_TEMPLATES) | set(EXPECTED_GOLDFISH_WORKERS)
+  actual_subdirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
+  if actual_subdirs != expected_subdirs:
+    raise ValueError(f"Unexpected template directories: {actual_subdirs ^ expected_subdirs}")
+
+  runtime_skill = root / "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  if not runtime_skill.is_file() or runtime_skill.is_symlink() or runtime_skill.stat().st_size > MAX_FILE_BYTES:
+    raise ValueError(f"Invalid egm-scion-runtime skill file: {runtime_skill}")
+
+  # Recursive check under templates and skills
+  for base_dir in (templates_root, root / "adapters/scion/skills"):
+    if not base_dir.exists():
+      continue
+    for entry in base_dir.rglob("*"):
+      if entry.is_symlink():
+        raise ValueError(f"Symlink forbidden: {entry}")
+      if entry.is_dir() and entry.name == "home":
+        raise ValueError(f"Forbidden home/ directory: {entry}")
+      if entry.name == "system-prompt.md":
+        raise ValueError(f"Forbidden system-prompt.md file: {entry}")
+      if entry.is_file() and entry.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"File exceeds 4 MiB limit: {entry}")
+
+  # Validate each of the 11 template directories
+  for tpl_name in expected_subdirs:
+    tpl_dir = templates_root / tpl_name
+    yaml_path = tpl_dir / "scion-agent.yaml"
+    agents_path = tpl_dir / "agents.md"
+
+    for p in (yaml_path, agents_path):
+      if not p.is_file() or p.is_symlink() or p.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"Invalid or missing required file in {tpl_dir}: {p.name}")
+
+    try:
+      cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    except Exception as e:
+      raise ValueError(f"Failed to parse YAML {yaml_path}: {e}")
+
+    if not isinstance(cfg, dict):
+      raise ValueError(f"YAML config must be a dict: {yaml_path}")
+
+    # Check forbidden/ignored/disallowed keys FIRST
+    for k in FORBIDDEN_WORKER_YAML_KEYS:
+      if k in cfg:
+        raise ValueError(f"Forbidden YAML key {k!r} in {yaml_path}")
+    for k in IGNORED_WORKER_ENV_KEYS:
+      if k in cfg:
+        raise ValueError(f"Ignored environment key {k!r} in {yaml_path}")
+    for k in DISALLOWED_MODEL_PIN_KEYS:
+      if k in cfg:
+        raise ValueError(f"Disallowed model pin key {k!r} in {yaml_path}")
+
+    if cfg.get("schema_version") != "1":
+      raise ValueError(f"Invalid schema_version in {yaml_path}")
+    desc = cfg.get("description")
+    if not isinstance(desc, str) or not desc.strip():
+      raise ValueError(f"Invalid description in {yaml_path}")
+    if cfg.get("agent_instructions") != "agents.md":
+      raise ValueError(f"Invalid agent_instructions in {yaml_path}")
+
+    is_lead = tpl_name in EXPECTED_LEAD_TEMPLATES
+    expected_keys = ALLOWED_LEAD_YAML_KEYS if is_lead else ALLOWED_WORKER_YAML_KEYS
+    if set(cfg.keys()) != expected_keys:
+      raise ValueError(f"Unexpected keys in {yaml_path}: {set(cfg.keys()) ^ expected_keys}")
+
+    # Duplicate local-and-URI skill check BEFORE checking unexpected extra files/dirs in tpl_dir
+    uri_skill_names = set()
+    if is_lead:
+      skills_list = cfg.get("skills")
+      if not isinstance(skills_list, list) or not skills_list:
+        raise ValueError(f"Lead {tpl_name} must have non-empty skills list")
+      for entry in skills_list:
+        if not isinstance(entry, dict) or not set(entry.keys()).issubset(ALLOWED_LEAD_SKILL_ENTRY_KEYS):
+          raise ValueError(f"Invalid skill entry in {yaml_path}")
+        uri = entry.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+          raise ValueError(f"Skill entry missing non-empty uri in {yaml_path}")
+        last_seg = uri.rstrip("/").split("/")[-1]
+        uri_skill_names.add(last_seg)
+        if "as" in entry and isinstance(entry["as"], str):
+          uri_skill_names.add(entry["as"])
+
+    local_skills_dir = tpl_dir / "skills"
+    if local_skills_dir.is_dir():
+      for local_sub in local_skills_dir.iterdir():
+        if local_sub.is_dir() and local_sub.name in uri_skill_names:
+          raise ValueError(f"Duplicate local-and-URI skill {local_sub.name!r} in {tpl_dir}")
+
+    # Ensure no unexpected files/subdirs exist directly inside tpl_dir
+    allowed_tpl_children = {"agents.md", "scion-agent.yaml"}
+    if local_skills_dir.is_dir():
+      allowed_tpl_children.add("skills")
+    actual_tpl_children = {p.name for p in tpl_dir.iterdir()}
+    if actual_tpl_children != allowed_tpl_children:
+      raise ValueError(f"Unexpected files or directories in {tpl_dir}: {actual_tpl_children ^ allowed_tpl_children}")
+
+  # Forked canonical skill check
+  canonical_skills_dir = root / "skills"
+  canonical_skills = {
+      p.name for p in canonical_skills_dir.iterdir()
+      if p.is_dir() and (p / "SKILL.md").is_file()
+  } if canonical_skills_dir.is_dir() else set()
+
+  adapters_scion = root / "adapters/scion"
+  if adapters_scion.is_dir():
+    for skill_dir in (adapters_scion / "skills").iterdir() if (adapters_scion / "skills").is_dir() else []:
+      if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
+        raise ValueError(f"Forked canonical skill forbidden: {skill_dir}")
+    for p in adapters_scion.rglob("SKILL.md"):
+      # check if any parent folder under adapters/scion is in canonical_skills
+      rel_parts = p.relative_to(adapters_scion).parts
+      for part in rel_parts:
+        if part in canonical_skills and part != "egm-scion-runtime":
+          raise ValueError(f"Forked canonical skill forbidden: {p}")
+
+
+def test_schema_and_forbidden_keys(repo_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  """Tests positive and negative fixture suites for scion templates and schema validation."""
+  # 1. Positive live-tree check
+  _validate_scion_templates_schema(repo_root)
+
+  # 2. Stage clean copy
+  base_copy = tmp_path / "base"
+  shutil.copytree(repo_root / "skills", base_copy / "skills")
+  shutil.copytree(repo_root / "adapters/scion", base_copy / "adapters/scion")
+
+  def make_case(name: str) -> Path:
+    case_dir = tmp_path / name
+    shutil.copytree(base_copy, case_dir)
+    return case_dir
+
+  # Negative fixtures
+  # - FORBIDDEN_WORKER_YAML_KEYS added to worker and lead
+  for forbidden_key in FORBIDDEN_WORKER_YAML_KEYS:
+    for target_tpl in ("egm-zoom-out", "egm-review"):
+      case = make_case(f"neg_forbidden_{target_tpl}_{forbidden_key}")
+      yaml_path = case / f"adapters/scion/templates/{target_tpl}/scion-agent.yaml"
+      cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+      cfg[forbidden_key] = "bad-value"
+      yaml_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+      with pytest.raises(ValueError, match="Forbidden YAML key"):
+        _validate_scion_templates_schema(case)
+
+  # - IGNORED_WORKER_ENV_KEYS added to scion-agent.yaml
+  for ignored_key in IGNORED_WORKER_ENV_KEYS:
+    case = make_case(f"neg_ignored_{ignored_key}")
+    yaml_path = case / "adapters/scion/templates/egm-zoom-out/scion-agent.yaml"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    cfg[ignored_key] = "bad-value"
+    yaml_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="Ignored environment key"):
+      _validate_scion_templates_schema(case)
+
+  # - DISALLOWED_MODEL_PIN_KEYS added to scion-agent.yaml
+  for model_key in DISALLOWED_MODEL_PIN_KEYS:
+    case = make_case(f"neg_model_{model_key}")
+    yaml_path = case / "adapters/scion/templates/egm-zoom-out/scion-agent.yaml"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    cfg[model_key] = "bad-value"
+    yaml_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="Disallowed model pin key"):
+      _validate_scion_templates_schema(case)
+
+  # - home/ directory added inside templates/egm-review/home
+  case = make_case("neg_home_dir")
+  home_dir = case / "adapters/scion/templates/egm-review/home"
+  home_dir.mkdir(parents=True, exist_ok=True)
+  (home_dir / "file.txt").write_text("content", encoding="utf-8")
+  with pytest.raises(ValueError, match="home/"):
+    _validate_scion_templates_schema(case)
+
+  # - system-prompt.md added inside templates/egm-zoom-out/system-prompt.md
+  case = make_case("neg_system_prompt")
+  sp_path = case / "adapters/scion/templates/egm-zoom-out/system-prompt.md"
+  sp_path.write_text("content", encoding="utf-8")
+  with pytest.raises(ValueError, match="system-prompt.md"):
+    _validate_scion_templates_schema(case)
+
+  # - Symlink inside templates/egm-style/agents.md (real symlink or OSError fallback)
+  case = make_case("neg_symlink")
+  agents_path = case / "adapters/scion/templates/egm-style/agents.md"
+  target_file = case / "adapters/scion/templates/egm-style/scion-agent.yaml"
+  _check_symlink_rejection(case, agents_path, target_file, monkeypatch)
+
+  # - Symlink inside templates/egm-style/agents.md with forced OSError on symlink_to (Windows unprivileged fallback)
+  case_oserror = make_case("neg_symlink_oserror")
+  agents_path_os = case_oserror / "adapters/scion/templates/egm-style/agents.md"
+  target_file_os = case_oserror / "adapters/scion/templates/egm-style/scion-agent.yaml"
+  with monkeypatch.context() as mp:
+    mp.setattr(Path, "symlink_to", lambda self, target: (_ for _ in ()).throw(OSError("privilege not held")))
+    _check_symlink_rejection(case_oserror, agents_path_os, target_file_os, monkeypatch)
+
+  # - Oversize file (> MAX_FILE_BYTES) at templates/egm-style/agents.md
+  case = make_case("neg_oversize")
+  agents_path = case / "adapters/scion/templates/egm-style/agents.md"
+  agents_path.write_bytes(b"A" * (MAX_FILE_BYTES + 1))
+  with pytest.raises(ValueError, match="4 MiB"):
+    _validate_scion_templates_schema(case)
+
+  # - Duplicate local-and-URI skill
+  case = make_case("neg_duplicate_skill")
+  dup_skills_dir = case / "adapters/scion/templates/egm-review/skills/egm-review"
+  dup_skills_dir.mkdir(parents=True, exist_ok=True)
+  (dup_skills_dir / "SKILL.md").write_text("skill content", encoding="utf-8")
+  with pytest.raises(ValueError, match="Duplicate local-and-URI skill"):
+    _validate_scion_templates_schema(case)
+
+  # - Forked canonical skill
+  case = make_case("neg_forked_skill")
+  fork_dir = case / "adapters/scion/skills/egm-review"
+  fork_dir.mkdir(parents=True, exist_ok=True)
+  (fork_dir / "SKILL.md").write_text("forked skill", encoding="utf-8")
+  with pytest.raises(ValueError, match="Forked canonical skill"):
+    _validate_scion_templates_schema(case)
+
+
+def _validate_scion_boundaries_and_sha_pins(
+    root: Path, *, check_git_ancestry: bool = True, base_ref: str | None = None
+) -> None:
+  templates_root = root / "adapters/scion/templates"
+  if templates_root.is_dir():
+    for p in templates_root.rglob("*"):
+      if p.is_file() and not p.is_symlink():
+        text = p.read_text(encoding="utf-8")
+        rel = p.relative_to(root).as_posix()
+        if "/tmp" in text:
+          raise ValueError(f"Forbidden '/tmp' in {rel}")
+        if "~/" in text:
+          raise ValueError(f"Forbidden '~/' in {rel}")
+        if "localhost" in text.lower():
+          raise ValueError(f"Forbidden 'localhost' in {rel}")
+
+  lead_templates = ("egm-review", "egm-brainstorm", "egm-draft")
+  all_templates = [p.name for p in templates_root.iterdir() if p.is_dir()]
+  for lead in all_templates:
+    lead_dir = templates_root / lead
+    if not lead_dir.is_dir():
+      continue
+    agents_path = lead_dir / "agents.md"
+    if agents_path.is_file():
+      content = agents_path.read_text(encoding="utf-8")
+      rel = agents_path.relative_to(root).as_posix()
+      if lead in lead_templates:
+        if "<= 500" not in content:
+          raise ValueError(f"Missing <= 500 pointer cap clause in {rel}")
+        if "<= 2000" not in content:
+          raise ValueError(f"Missing <= 2000 human-gate cap clause in {rel}")
+      if "openspec/" not in content:
+        raise ValueError(f"Missing 'openspec/' isolation clause in {rel}")
+
+  runtime_skill = root / "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  if runtime_skill.is_file():
+    content = runtime_skill.read_text(encoding="utf-8")
+    rel = runtime_skill.relative_to(root).as_posix()
+    if "<= 500" not in content:
+      raise ValueError(f"Missing <= 500 pointer cap clause in {rel}")
+    if "<= 2000" not in content:
+      raise ValueError(f"Missing <= 2000 human-gate cap clause in {rel}")
+    if "openspec/" not in content:
+      raise ValueError(f"Missing 'openspec/' isolation clause in {rel}")
+
+  canonical_skills = {
+      p.name
+      for p in (root / "skills").iterdir()
+      if p.is_dir() and (p / "SKILL.md").is_file()
+  }
+  sha_uri_re = re.compile(
+      r"^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/tree/([0-9a-f]{40})/(.+)$"
+  )
+
+  seen_shas = set()
+  covered_skills = set()
+
+  for lead in lead_templates:
+    yaml_path = templates_root / lead / "scion-agent.yaml"
+    if not yaml_path.is_file():
+      continue
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    skills = cfg.get("skills", [])
+    if not isinstance(skills, list) or not skills:
+      raise ValueError(f"Invalid or empty skills in {lead}")
+    has_runtime = False
+    for entry in skills:
+      if not isinstance(entry, dict) or "uri" not in entry:
+        raise ValueError(f"Invalid skill entry in {lead}")
+      uri = entry["uri"]
+      if not isinstance(uri, str):
+        raise ValueError(f"Invalid URI type in {lead}")
+      m = sha_uri_re.match(uri)
+      if not m:
+        raise ValueError(f"Floating or malformed SHA pin URI in {lead}: {uri!r}")
+      sha, rel_path = m.groups()
+      seen_shas.add(sha)
+      if "egm-scion-runtime" in rel_path:
+        has_runtime = True
+      if rel_path.startswith("skills/"):
+        covered_skills.add(Path(rel_path).name)
+    if not has_runtime:
+      raise ValueError(f"Lead {lead} missing adapters/scion/skills/egm-scion-runtime")
+
+  if len(seen_shas) > 1:
+    raise ValueError(f"Mismatched SHAs across leads: {seen_shas}")
+
+  missing = canonical_skills - covered_skills
+  if missing:
+    raise ValueError(f"Missing canonical skills across lead templates: {sorted(missing)}")
+
+  if check_git_ancestry and (root / ".git").exists():
+    git_dir_res = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--git-dir"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if git_dir_res.returncode == 0 and seen_shas:
+      pinned_sha = list(seen_shas)[0]
+      target_ref = None
+      if base_ref is not None:
+        verify_res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if verify_res.returncode != 0:
+          raise ValueError(f"Invalid base_ref {base_ref!r}")
+        target_ref = base_ref
+      else:
+        for cand in ("origin/main", "main"):
+          cand_res = subprocess.run(
+              ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"],
+              capture_output=True,
+              text=True,
+              timeout=10,
+          )
+          if cand_res.returncode == 0:
+            target_ref = cand
+            break
+
+      if target_ref is not None:
+        shallow_res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        obj_res = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"{pinned_sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if shallow_res.stdout.strip() != "true" or obj_res.returncode == 0:
+          anc = subprocess.run(
+              ["git", "-C", str(root), "merge-base", "--is-ancestor", pinned_sha, target_ref],
+              capture_output=True,
+              text=True,
+              timeout=10,
+          )
+          if anc.returncode != 0:
+            raise ValueError(f"Unmerged pre-merge SHA pin {pinned_sha} is not an ancestor of {target_ref}")
+
+
+def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
+  _validate_scion_boundaries_and_sha_pins(repo_root)
+
+  def make_case(name: str) -> Path:
+    dest = tmp_path / name
+    shutil.copytree(repo_root / "skills", dest / "skills")
+    shutil.copytree(repo_root / "adapters/scion", dest / "adapters/scion")
+    return dest
+
+  # 1. /tmp injected into egm-zoom-out/agents.md
+  case_tmp = make_case("case_tmp")
+  zoom_out_agents = case_tmp / "adapters/scion/templates/egm-zoom-out/agents.md"
+  zoom_out_agents.write_text(zoom_out_agents.read_text(encoding="utf-8") + "\n/tmp/foo", encoding="utf-8")
+  with pytest.raises(ValueError, match=r"/tmp"):
+    _validate_scion_boundaries_and_sha_pins(case_tmp, check_git_ancestry=False)
+
+  # 2. ~/ injected into egm-review/agents.md
+  case_home = make_case("case_home")
+  review_agents = case_home / "adapters/scion/templates/egm-review/agents.md"
+  review_agents.write_text(review_agents.read_text(encoding="utf-8") + "\n~/.foo", encoding="utf-8")
+  with pytest.raises(ValueError, match=r"~/"):
+    _validate_scion_boundaries_and_sha_pins(case_home, check_git_ancestry=False)
+
+  # 3. localhost / LOCALHOST injected into egm-brainstorm/agents.md
+  case_lh = make_case("case_lh")
+  brain_agents = case_lh / "adapters/scion/templates/egm-brainstorm/agents.md"
+  brain_agents.write_text(brain_agents.read_text(encoding="utf-8") + "\nhttp://LOCALHOST:8080", encoding="utf-8")
+  with pytest.raises(ValueError, match=r"localhost"):
+    _validate_scion_boundaries_and_sha_pins(case_lh, check_git_ancestry=False)
+
+  # 4. Removing <= 500 from egm-draft/agents.md
+  case_500 = make_case("case_500")
+  draft_agents = case_500 / "adapters/scion/templates/egm-draft/agents.md"
+  draft_text = draft_agents.read_text(encoding="utf-8").replace("<= 500", "500")
+  assert "500" in draft_text and "<= 500" not in draft_text
+  draft_agents.write_text(draft_text, encoding="utf-8")
+  with pytest.raises(ValueError, match=r"<= 500"):
+    _validate_scion_boundaries_and_sha_pins(case_500, check_git_ancestry=False)
+
+  # 5. Removing <= 2000 from egm-review/agents.md
+  case_2000 = make_case("case_2000")
+  review_agents = case_2000 / "adapters/scion/templates/egm-review/agents.md"
+  review_text = review_agents.read_text(encoding="utf-8").replace("<= 2000", "2000")
+  assert "2000" in review_text and "<= 2000" not in review_text
+  review_agents.write_text(review_text, encoding="utf-8")
+  with pytest.raises(ValueError, match=r"<= 2000"):
+    _validate_scion_boundaries_and_sha_pins(case_2000, check_git_ancestry=False)
+
+  # 6. Removing openspec/ from egm-zoom-out/agents.md
+  case_openspec = make_case("case_openspec")
+  zoom_agents = case_openspec / "adapters/scion/templates/egm-zoom-out/agents.md"
+  zoom_text = zoom_agents.read_text(encoding="utf-8").replace("openspec/", "ospec/").replace("openspec", "ospec")
+  zoom_agents.write_text(zoom_text, encoding="utf-8")
+  with pytest.raises(ValueError, match=r"openspec/"):
+    _validate_scion_boundaries_and_sha_pins(case_openspec, check_git_ancestry=False)
+
+  # 7. Removing one canonical skill (egm-lite) from egm-review/scion-agent.yaml
+  case_skill = make_case("case_skill")
+  review_yaml = case_skill / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  cfg = yaml.safe_load(review_yaml.read_text(encoding="utf-8"))
+  cfg["skills"] = [s for s in cfg["skills"] if "egm-lite" not in s["uri"]]
+  review_yaml.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+  with pytest.raises(ValueError, match=r"Missing canonical skills"):
+    _validate_scion_boundaries_and_sha_pins(case_skill, check_git_ancestry=False)
+
+  # 8. Floating refs and malformed SHAs
+  bad_uris = [
+      "https://github.com/a/b/tree/main/skills/egm-review",
+      "https://github.com/a/b/tree/master/skills/egm-review",
+      "https://github.com/a/b/tree/HEAD/skills/egm-review",
+      "https://github.com/a/b/tree/v1.0.0/skills/egm-review",
+      "https://github.com/a/b/tree/feat/unmerged/skills/egm-review",
+      "https://github.com/a/b/tree/" + "a" * 39 + "/skills/egm-review",
+      "https://github.com/a/b/tree/" + "A" * 40 + "/skills/egm-review",
+      "https://github.com/a/b/tree/" + "g" * 40 + "/skills/egm-review",
+  ]
+  for idx, bad_uri in enumerate(bad_uris):
+    case_uri = make_case(f"case_uri_{idx}")
+    brain_yaml = case_uri / "adapters/scion/templates/egm-brainstorm/scion-agent.yaml"
+    b_cfg = yaml.safe_load(brain_yaml.read_text(encoding="utf-8"))
+    b_cfg["skills"][0]["uri"] = bad_uri
+    brain_yaml.write_text(yaml.safe_dump(b_cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"Floating or malformed SHA pin"):
+      _validate_scion_boundaries_and_sha_pins(case_uri, check_git_ancestry=False)
+
+  # 9. Mismatched SHAs across leads
+  case_mismatch = make_case("case_mismatch")
+  brain_yaml = case_mismatch / "adapters/scion/templates/egm-brainstorm/scion-agent.yaml"
+  b_cfg = yaml.safe_load(brain_yaml.read_text(encoding="utf-8"))
+  b_cfg["skills"][0]["uri"] = b_cfg["skills"][0]["uri"].replace(
+      EXPECTED_REVIEW_LEAD_SHA, "b" * 40
+  )
+  brain_yaml.write_text(yaml.safe_dump(b_cfg), encoding="utf-8")
+  with pytest.raises(ValueError, match=r"Mismatched SHAs|Floating or malformed"):
+    _validate_scion_boundaries_and_sha_pins(case_mismatch, check_git_ancestry=False)
+
+  # 10. Hermetic local git init git_ancestry
+  git_repo = make_case("git_ancestry")
+  subprocess.run(["git", "-C", str(git_repo), "init", "-b", "main"], capture_output=True, check=True, timeout=10)
+  subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "Test"], capture_output=True, check=True, timeout=10)
+  subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "test@example.com"], capture_output=True, check=True, timeout=10)
+  subprocess.run(["git", "-C", str(git_repo), "add", "."], capture_output=True, check=True, timeout=10)
+  subprocess.run(
+      ["git", "-C", str(git_repo), "-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+      capture_output=True,
+      check=True,
+      timeout=10,
+  )
+  main_res = subprocess.run(
+      ["git", "-C", str(git_repo), "rev-parse", "HEAD"],
+      capture_output=True,
+      text=True,
+      check=True,
+      timeout=10,
+  )
+  main_sha = main_res.stdout.strip()
+
+  # Update all 3 lead scion-agent.yaml URIs to pin main_sha
+  for lead in ("egm-review", "egm-brainstorm", "egm-draft"):
+    ypath = git_repo / f"adapters/scion/templates/{lead}/scion-agent.yaml"
+    if not ypath.is_file():
+      continue
+    cfg = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+    for entry in cfg.get("skills", []):
+      entry["uri"] = re.sub(r"tree/[0-9a-f]{40}/", f"tree/{main_sha}/", entry["uri"])
+    ypath.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+  # Passes with base_ref="main"
+  _validate_scion_boundaries_and_sha_pins(git_repo, check_git_ancestry=True, base_ref="main")
+
+  # Create branch feat/unmerged, add commit
+  subprocess.run(["git", "-C", str(git_repo), "checkout", "-b", "feat/unmerged"], capture_output=True, check=True, timeout=10)
+  (git_repo / "dummy.txt").write_text("dummy", encoding="utf-8")
+  subprocess.run(["git", "-C", str(git_repo), "add", "dummy.txt"], capture_output=True, check=True, timeout=10)
+  subprocess.run(
+      ["git", "-C", str(git_repo), "-c", "commit.gpgsign=false", "commit", "-m", "unmerged commit"],
+      capture_output=True,
+      check=True,
+      timeout=10,
+  )
+  unmerged_res = subprocess.run(
+      ["git", "-C", str(git_repo), "rev-parse", "HEAD"],
+      capture_output=True,
+      text=True,
+      check=True,
+      timeout=10,
+  )
+  unmerged_sha = unmerged_res.stdout.strip()
+
+  # Update leads to pin unmerged_sha while on feat/unmerged
+  for lead in ("egm-review", "egm-brainstorm", "egm-draft"):
+    ypath = git_repo / f"adapters/scion/templates/{lead}/scion-agent.yaml"
+    if not ypath.is_file():
+      continue
+    cfg = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+    for entry in cfg.get("skills", []):
+      entry["uri"] = re.sub(r"tree/[0-9a-f]{40}/", f"tree/{unmerged_sha}/", entry["uri"])
+    ypath.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+  # Assert ValueError caught for unmerged commit against base_ref="main"
+  with pytest.raises(ValueError, match="Unmerged pre-merge SHA pin"):
+    _validate_scion_boundaries_and_sha_pins(git_repo, check_git_ancestry=True, base_ref="main")
+
+
+def _stage_pack_source(repo_root: Path, dest: Path) -> Path:
+  """Stages only the explicit bundle inputs required by scripts/pack_plugin.py."""
+  dest.mkdir(parents=True, exist_ok=True)
+  for filename in ("plugin.json", "LICENSE", "README.md"):
+    shutil.copyfile(repo_root / filename, dest / filename)
+  for dirname in (
+      "skills",
+      "openai",
+      "agents",
+      "resources",
+      "docs",
+      "assets",
+      ".claude-plugin",
+      ".codex-plugin",
+  ):
+    shutil.copytree(repo_root / dirname, dest / dirname)
+  return dest
+
+
+def test_packaging_non_regression(repo_root: Path, tmp_path: Path) -> None:
+  """Verifies pack_plugin.py excludes adapters/scion and offline checks stay fast."""
+  pack_build = runpy.run_path(str(repo_root / "scripts/pack_plugin.py"))["build"]
+
+  staged = _stage_pack_source(repo_root, tmp_path / "pack_source")
+  assert not (staged / "adapters/scion").exists()
+
+  without_zips: dict[str, bytes] = {}
+  without_folders: dict[str, dict[str, bytes]] = {}
+  for target in ("claude", "openai"):
+    folder, archive = pack_build(staged, target, tmp_path / "without")
+    without_zips[target] = archive.read_bytes()
+    without_folders[target] = {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+  shutil.copytree(repo_root / "adapters/scion", staged / "adapters/scion")
+  (staged / "adapters/scion/sentinel.txt").write_text("must not ship\n", encoding="utf-8")
+
+  for target in ("claude", "openai"):
+    with_folder, with_zip = pack_build(staged, target, tmp_path / "with")
+    assert with_zip.read_bytes() == without_zips[target]
+    with_files = {
+        p.relative_to(with_folder).as_posix(): p.read_bytes()
+        for p in sorted(with_folder.rglob("*"))
+        if p.is_file()
+    }
+    assert with_files == without_folders[target]
+    with zipfile.ZipFile(with_zip) as bundle:
+      assert bundle.testzip() is None
+      entries = bundle.namelist()
+    assert not any(
+        entry.startswith("adapters/") or "adapters/scion" in entry
+        for entry in entries
+    )
+    assert not any(
+        key.startswith("adapters/") or "adapters/scion" in key
+        for key in with_files
+    )
+
+  t0 = time.monotonic()
+  res = subprocess.run(
+      [sys.executable, str(repo_root / "scripts/sync_scion_templates.py"), "--check"],
+      cwd=repo_root,
+      capture_output=True,
+      text=True,
+      timeout=10,
+  )
+  assert res.returncode == 0
+  _validate_scion_templates_schema(repo_root)
+  _validate_scion_boundaries_and_sha_pins(repo_root)
+  assert time.monotonic() - t0 <= 10.0
