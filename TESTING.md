@@ -123,6 +123,36 @@ Opt-in integration tests run the live candidate through a temporary Codex market
 EGM_CODEX_LIVE=1 pytest tests/integration/test_codex.py -v
 ```
 
+---
+
+## Scion Adapter Verification
+
+Scion integration is currently in **Phase 1 Experimental** status. It provides offline template synchronization, validation, packaging non-regression, and an opt-in live verification playbook.
+
+### Offline Checks
+
+Verify Scion template generation, schema sync, and test suites offline without consuming live model quota:
+
+```bash
+# Verify Scion template synchronization and schema compliance
+python3 scripts/sync_scion_templates.py --check
+
+# Run Scion unit tests
+pytest tests/unit/test_scion.py
+```
+
+### Four-Rung Live Verification Playbook
+
+To graduate Scion from Phase 1 Experimental to supported status, verify live execution across the four-rung verification playbook:
+
+1. **Rung 1: Provision Smoke**: Verify Scion server startup, project workspace resolution, and agent registration.
+2. **Rung 2: Harness Preflight**: Confirm role template injection, runtime isolation, and manifest schema compliance under Scion Hub/broker execution.
+3. **Rung 3: End-to-End Workflows**: Run `/egm-brainstorm`, `/egm-draft`, and `/egm-review` end-to-end across at least two distinct harnesses or runtime targets.
+4. **Rung 4: Dogfood & Gap Logging**: Conduct dogfooding runs in a real Scion environment, explicitly logging any Scion Hub or broker execution gaps separately.
+
+See the comprehensive [Scion guide](docs/scion.md) for full architecture, design specs, and troubleshooting.
+
+
 Tests verify candidate installation, fresh-context reviewer isolation, and workflow artifacts.
 Each test runs with an authenticated Codex CLI in an isolated sandbox.
 See [Codex integration](docs/codex.md).
@@ -188,6 +218,7 @@ the supporting evidence and open issues.
 | ChatGPT Work | GPT-6.1 Sol, Light | 2026-10-22 | Pass; installed hashes verified | Completed | Completed | Nine native reviewers completed | Partial (UI only); #106 | Not tested; #106 | Fresh probe returned UNKNOWN. Artifact download/final audit and full child tool traces remain outstanding; #106. |
 | omp | v18.12.6 | 2026-10-27 | Pass (community install) | Not run | Not run | Not run | Not run | Not run | Community verification, not a fixture run: all seven skills discover and resolve via `skill://` in fresh headless sessions; all nine reviewer personas register as native `task` agents. TUI `/skill:` autocomplete for hidden skills unverified; end-to-end fixtures not run. Required manifest fixes: hyphenated skill directory names (underscore dirs are rejected by omp's validator) and no `$schema` key in `plugin.json` (omp's strict agent-plugins validation rejects `disable-model-invocation`); see #186. |
 | Muse | 1.4.14 | 2026-10-30 | Pass (local path install + approve) | Pass (fixture) | Pass (fixture) | Pass (fixture) | Pass | Not tested | Local install from a symlink-free copy of the worktree: plugin valid via Claude-compatible manifest; 7/7 skills valid with zero diagnostics and user-invocable-only activation; 9/9 agents trusted_enabled after approve; 9 tool projections unsupported (reviewers not tool-restricted); 29 validate warnings, 0 errors. Marketplace add discovers 0 plugins (Codex-catalog shadowing). End-to-end fixture (line-count design, `muse-wonder-1.0`, medium, headless `muse exec` in a temporary workspace, installed cache only; prompt named `docs/muse.md` because no skill routes there yet, [#252](https://github.com/google/elephant-goldfish-model/issues/252); approvals simulated up front, interactive approval gates not tested): brainstorm, draft, and uninterrupted review completed; 15 fresh-context reviewers completed (6 brainstorm + 9 stage reviewers across stages 5–9), stage reports sequential by timestamp, final design identical to the reviewed draft, no implementation code written. Isolation probe passed: fresh child returned `UNKNOWN` for a parent-only marker. Named reviewer agents are not spawnable in this runtime (spawn rejected `agent_definition_unavailable`), so every reviewer used the documented general-purpose fallback reading the installed persona first. Review findings on the fixture design are design findings, not workflow execution failures. Tested at commit `91407cf` (skills, agents, and manifests identical to the fixture source; guide and record wording expanded after the run). |
+| Scion | Phase 1 Experimental (adapter v1) | 2027-01-01 | Not run | Not run | Not run | Not run | Not tested | Not tested | Offline checks verified (`scripts/sync_scion_templates.py --check`, `pytest tests/unit/test_scion.py`, schema, boundary, and packaging non-regression); live four-rung verification (smoke, preflight, end-to-end `egm-brainstorm`/`egm-draft`/`egm-review`, and dogfood across at least two harnesses) is pending before Phase 2 Supported status. See [Scion guide](docs/scion.md). |
 
 Muse 1.4.15 (R8339.1), tested on 2026-11-21 at `8414530`, validated, installed,
 and exposed seven skills and ten trusted agent definitions. The headless

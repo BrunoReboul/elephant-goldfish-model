@@ -3030,3 +3030,53 @@ def test_harnesses_doc_scion_entry(repo_root: Path) -> None:
   assert "https://github.com/google/elephant-goldfish-model/blob/main/TESTING.md#harness-test-record" in support_sec
 
 
+def test_testing_md_scion_record(repo_root: Path) -> None:
+  """Verifies TESTING.md Scion verification playbook and harness test record."""
+  testing_path = repo_root / "TESTING.md"
+  assert testing_path.is_file()
+  assert not testing_path.is_symlink()
+  raw_bytes = testing_path.read_bytes()
+  assert len(raw_bytes) <= MAX_FILE_BYTES
+  assert b"\r" not in raw_bytes
+  text = testing_path.read_text(encoding="utf-8")
+
+  # Verify section heading and offline/live verification contents
+  assert "## Scion Adapter Verification" in text
+  assert "python3 scripts/sync_scion_templates.py --check" in text
+  assert "pytest tests/unit/test_scion.py" in text
+  assert "Rung 1: Provision Smoke" in text or "Provision Smoke" in text
+  assert "Rung 2: Harness Preflight" in text or "Harness Preflight" in text
+  assert "Rung 3" in text and "egm-brainstorm" in text and "egm-draft" in text and "egm-review" in text
+  assert "Rung 4" in text or "Dogfood" in text
+  assert "[Scion guide](docs/scion.md)" in text
+
+  # Locate Harness Test Record table and find Scion row
+  assert "## Harness Test Record" in text
+  lines = text.splitlines()
+  scion_row = None
+  for line in lines:
+    if line.startswith("| Scion |"):
+      scion_row = line
+      break
+  assert scion_row is not None, "Missing Scion row in TESTING.md ## Harness Test Record table"
+
+  # Split pipe-delimited cells (ignoring leading/trailing empty cells from outer pipes)
+  cells = [c.strip() for c in scion_row.split("|")[1:-1]]
+  assert len(cells) == 10, f"Expected exactly 10 columns in Scion harness test record row, got {len(cells)}: {cells}"
+
+  # Columns: Harness | Version | Date | Install | Brainstorm | Draft | Review | Parent-turn isolation | Instruction-file exclusion | Notes
+  assert cells[0] == "Scion"
+  assert "Phase 1 Experimental" in cells[1]
+  assert len(cells[2]) > 0  # Date is non-empty
+  assert cells[3] == "Not run"
+  assert cells[4] == "Not run"
+  assert cells[5] == "Not run"
+  assert cells[6] == "Not run"
+  assert cells[7] == "Not tested"
+  assert cells[8] == "Not tested"
+  assert "scripts/sync_scion_templates.py --check" in cells[9]
+  assert "pytest tests/unit/test_scion.py" in cells[9]
+  assert "[Scion guide](docs/scion.md)" in cells[9]
+
+
+
