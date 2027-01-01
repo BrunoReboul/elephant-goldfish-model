@@ -61,6 +61,39 @@ def test_heading_slug_keeps_underscores() -> None:
   assert extract_headers("## Use `foo_bar` mode") == {"use-foo_bar-mode"}
 
 
+@pytest.fixture
+def repo_root(tmp_path: pathlib.Path) -> pathlib.Path:
+  return tmp_path
+
+
+def test_mirrored_resources_exempted_while_runtime_skill_checked(
+    tmp_path: pathlib.Path,
+) -> None:
+  """Verifies mirrored egm-scion-runtime resources are exempted from link checks,
+
+  while normal runtime skill files are still checked.
+  """
+  resource_dir = tmp_path / "adapters/scion/skills/egm-scion-runtime/resources"
+  resource_dir.mkdir(parents=True)
+  (resource_dir / "execution_instructions.md").write_text(
+      "[harnesses.md](../docs/harnesses.md)\n", encoding="utf-8"
+  )
+  # Should pass because resource_dir is exempted even though ../docs/harnesses.md does not exist
+  test_relative_markdown_links_resolve_on_disk(tmp_path)
+
+  skill_dir = tmp_path / "adapters/scion/skills/egm-scion-runtime"
+  (skill_dir / "SKILL.md").write_text(
+      "[missing](missing.md)\n", encoding="utf-8"
+  )
+  with pytest.raises(AssertionError, match="Broken relative link"):
+    test_relative_markdown_links_resolve_on_disk(tmp_path)
+
+
+EXEMPT_MIRRORED_PREFIXES = (
+    ("adapters", "scion", "skills", "egm-scion-runtime", "resources"),
+)
+
+
 def test_relative_markdown_links_resolve_on_disk(
     repo_root: pathlib.Path,
 ) -> None:
@@ -73,6 +106,9 @@ def test_relative_markdown_links_resolve_on_disk(
       if not any(
           part.startswith(".") or part in IGNORED_DIRS
           for part in p.relative_to(repo_root).parts
+      ) and not any(
+          p.relative_to(repo_root).parts[: len(prefix)] == prefix
+          for prefix in EXEMPT_MIRRORED_PREFIXES
       )
   ]
   target_headers: dict[pathlib.Path, Set[str]] = {}
