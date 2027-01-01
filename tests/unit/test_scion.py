@@ -2971,3 +2971,62 @@ def test_scion_doc_completeness(repo_root: Path) -> None:
   ]:
     assert token in text, f"Missing required token in docs/scion.md: {token}"
 
+
+def test_harnesses_doc_scion_entry(repo_root: Path) -> None:
+  """Verifies docs/harnesses.md Scion entries, status, and pack-safe links."""
+  doc_path = repo_root / "docs/harnesses.md"
+  assert doc_path.is_file()
+  assert not doc_path.is_symlink()
+  raw_bytes = doc_path.read_bytes()
+  assert len(raw_bytes) <= MAX_FILE_BYTES
+  assert b"\r" not in raw_bytes
+  text = doc_path.read_text(encoding="utf-8")
+
+  scion_url = "https://github.com/google/elephant-goldfish-model/blob/main/docs/scion.md"
+  assert scion_url in text
+  for bad_rel in ("](scion.md", "](./scion.md", "](docs/scion.md", "](../docs/scion.md"):
+    assert bad_rel not in text, f"Forbidden relative link to scion.md: {bad_rel}"
+
+  def _section(heading: str) -> str:
+    marker = f"\n## {heading}\n"
+    assert marker in text, f"Missing section: ## {heading}"
+    return text.split(marker, 1)[1].split("\n## ", 1)[0]
+
+  install_sec = _section("Install")
+  assert "| Scion |" in install_sec
+  assert "scion templates import-url" in install_sec
+  assert "Load Templates" in install_sec
+  assert scion_url in install_sec
+
+  manifests_sec = _section("Manifests")
+  assert "| Scion |" in manifests_sec
+  assert "adapters/scion/templates/*/scion-agent.yaml" in manifests_sec
+  assert "egm-scion-runtime" in manifests_sec
+  assert "adapters/scion/templates/egm-" in manifests_sec
+
+  delegation_sec = _section("Delegation")
+  assert "| Scion |" in delegation_sec
+  assert "scion start" in delegation_sec
+  assert "11 role templates" in delegation_sec
+  assert "egm-synthesizer" in delegation_sec
+  assert "egm-bootstrap-orchestrator" in delegation_sec
+
+  artifact_sec = _section("Artifact Directory")
+  assert "Scion" in artifact_sec
+  assert "/scion-volumes/scratchpad/egm/" in artifact_sec
+  assert "$EGM_STORE" in artifact_sec
+  assert "openspec/" in artifact_sec
+
+  support_sec = _section("Support Status & Contributing Other Harnesses")
+  assert "**Scion**" in support_sec
+  assert "Phase 1 Experimental" in support_sec
+  assert "egm-brainstorm" in support_sec
+  assert "egm-draft" in support_sec
+  assert "egm-review" in support_sec
+  assert "two harnesses" in support_sec
+  assert "scion templates sync" in support_sec
+  assert "project scope" in support_sec or "project-scope" in support_sec
+  assert scion_url in support_sec
+  assert "https://github.com/google/elephant-goldfish-model/blob/main/TESTING.md#harness-test-record" in support_sec
+
+
