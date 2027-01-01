@@ -24,6 +24,20 @@ EXPECTED_GOLDFISH_WORKERS = {
     "egm-inventive-catalyst": "agents/inventive_catalyst.md",
 }
 
+EXPECTED_LEAD_TEMPLATES = ("egm-review",)
+ALLOWED_LEAD_YAML_KEYS = {"schema_version", "description", "agent_instructions", "skills"}
+EXPECTED_REVIEW_LEAD_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
+EXPECTED_REVIEW_LEAD_SKILLS = {
+    "egm-scion-runtime": "adapters/scion/skills/egm-scion-runtime",
+    "egm-review": "skills/egm-review",
+    "egm-review-loop": "skills/egm-review-loop",
+    "egm-resolve": "skills/egm-resolve",
+    "egm": "skills/egm",
+    "egm-bootstrap": "skills/egm-bootstrap",
+    "egm-drift-report": "skills/egm-drift-report",
+    "egm-lite": "skills/egm-lite",
+}
+
 ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
 FORBIDDEN_WORKER_YAML_KEYS = {"harness", "harness_config", "explicit_workspace", "config_dir"}
 IGNORED_WORKER_ENV_KEYS = {"image", "resources", "volumes", "kubernetes", "hub", "telemetry"}
@@ -165,7 +179,7 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
     )
 
   actual_template_dirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
-  assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS)
+  assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS) | set(EXPECTED_LEAD_TEMPLATES)
 
   loose_files = [p for p in templates_root.iterdir() if not p.is_dir()]
   assert not loose_files, f"Found loose files directly under templates: {loose_files}"
@@ -187,6 +201,64 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
     assert set(cfg.keys()).isdisjoint(
         DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
     )
+
+
+def test_review_lead_schema_and_uris(repo_root: Path) -> None:
+  """Verifies egm-review lead template scion-agent.yaml and skills contract."""
+  review_dir = repo_root / "adapters/scion/templates/egm-review"
+  assert review_dir.is_dir(), f"Missing review lead template directory: {review_dir}"
+  contents = sorted(p.name for p in review_dir.iterdir())
+  assert contents == ["agents.md", "scion-agent.yaml"], f"egm-review must contain exactly agents.md and scion-agent.yaml"
+
+  for p in review_dir.iterdir():
+    assert p.is_file() and not p.is_symlink()
+    assert p.stat().st_size <= MAX_FILE_BYTES
+
+  yaml_path = review_dir / "scion-agent.yaml"
+  cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+  assert isinstance(cfg, dict)
+  assert set(cfg.keys()) == ALLOWED_LEAD_YAML_KEYS
+  assert cfg["schema_version"] == "1"
+  assert cfg["agent_instructions"] == "agents.md"
+  assert isinstance(cfg["description"], str) and cfg["description"].strip()
+  assert set(cfg.keys()).isdisjoint(
+      FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS | DISALLOWED_MODEL_PIN_KEYS
+  )
+
+  skills = cfg.get("skills")
+  assert isinstance(skills, list) and len(skills) == 8
+  seen_uris = set()
+  extracted_skills = {}
+  sha_set = set()
+
+  uri_pattern = re.compile(r"^https://github\.com/google/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+
+  for entry in skills:
+    assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
+    uri = entry["uri"]
+    assert uri not in seen_uris, f"Duplicate skill URI: {uri}"
+    seen_uris.add(uri)
+
+    m = uri_pattern.match(uri)
+    assert m, f"Invalid skill URI format: {uri}"
+    sha, rel = m.groups()
+    sha_set.add(sha)
+
+    skill_name = Path(rel).name
+    extracted_skills[skill_name] = rel
+
+    skill_md = repo_root / rel / "SKILL.md"
+    assert skill_md.is_file(), f"Missing skill file: {skill_md}"
+    fm, _, _ = _parse_skill(skill_md)
+    assert fm.get("name") == skill_name
+
+  assert len(sha_set) == 1, f"Expected all skills to share a single SHA, found: {sha_set}"
+  assert sha_set.pop() == EXPECTED_REVIEW_LEAD_SHA
+  assert extracted_skills == EXPECTED_REVIEW_LEAD_SKILLS
+
+  for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
+    if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
+      pytest.fail(f"Forked canonical skill found under adapters/scion/skills/: {skill_dir.name}")
 
 
 def test_runtime_contract_sections(repo_root: Path) -> None:
