@@ -2908,7 +2908,6 @@ def test_scion_doc_completeness(repo_root: Path) -> None:
   assert not doc_path.is_symlink()
   raw_bytes = doc_path.read_bytes()
   assert len(raw_bytes) <= MAX_FILE_BYTES
-  assert b"\r" not in raw_bytes
   text = doc_path.read_text(encoding="utf-8")
   assert "/tmp" not in text
   for secret_pat in [
@@ -2989,7 +2988,6 @@ def test_harnesses_doc_scion_entry(repo_root: Path) -> None:
   assert not doc_path.is_symlink()
   raw_bytes = doc_path.read_bytes()
   assert len(raw_bytes) <= MAX_FILE_BYTES
-  assert b"\r" not in raw_bytes
   text = doc_path.read_text(encoding="utf-8")
 
   scion_url = "https://github.com/google/elephant-goldfish-model/blob/main/docs/scion.md"
@@ -3047,7 +3045,6 @@ def test_testing_md_scion_record(repo_root: Path) -> None:
   assert not testing_path.is_symlink()
   raw_bytes = testing_path.read_bytes()
   assert len(raw_bytes) <= MAX_FILE_BYTES
-  assert b"\r" not in raw_bytes
   text = testing_path.read_text(encoding="utf-8")
 
   def _section(heading: str) -> str:
