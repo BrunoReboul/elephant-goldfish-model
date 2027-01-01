@@ -1101,3 +1101,85 @@ def test_review_lead_dispatch_and_handoff(repo_root: Path) -> None:
       "review lead resolution and provenance tokens",
   )
 
+
+def test_review_lead_secondary_routing(repo_root: Path) -> None:
+  path = repo_root / "adapters/scion/templates/egm-review/agents.md"
+  assert path.exists()
+  _, content = _parse_canonical_agent(path)
+
+  # Verify secondary operations and standalone skill routing
+  _assert_tokens(
+      content,
+      (
+          "egm",
+          "egm-bootstrap",
+          "egm-drift-report",
+          "egm-lite",
+          "egm-resolve",
+          "egm-review-loop",
+          "egm-review",
+          "small",
+          "smoke probe",
+          "egm-scion-runtime",
+      ),
+      "review lead secondary routing and probe tokens",
+  )
+
+  # Verify container/worker prohibitions
+  _assert_tokens(
+      content,
+      (
+          "egm-synthesizer",
+          "egm-bootstrap-orchestrator",
+          "goldfish-explorer",
+      ),
+      "review lead prohibition tokens",
+  )
+
+  # Verify bootstrap and lite guardrails
+  _assert_tokens(
+      content,
+      (
+          "BFS discovery",
+          "find",
+          "ls -R",
+          "> 15",
+          "mktemp -d",
+          "egm_lite_alternatives.md",
+          "egm_lite_checklist.md",
+          "[✅ LGTM]",
+          "[P0]",
+          "[P3]",
+          "no-code-diff",
+      ),
+      "review lead bootstrap and lite guardrail tokens",
+  )
+
+  # Verify brainstorm, draft, in-chat and OpenSpec degraded matrix
+  _assert_tokens(
+      content,
+      (
+          "egm-brainstorm",
+          "egm-draft",
+          "egm-in-chat",
+          "openspec/changes/<slug>/",
+          "DegradedSemanticOnly",
+          "CLI validation skipped",
+      ),
+      "review lead openspec degraded and routing guidance tokens",
+  )
+
+  # Verify human surface & store boundaries
+  _assert_tokens(
+      content,
+      (
+          "sciontool status ask_user",
+          "scion message",
+          "<= 2000",
+          "single writer",
+          "ephemeral container temp directories",
+      ),
+      "review lead human surface and store boundary tokens",
+  )
+
+
