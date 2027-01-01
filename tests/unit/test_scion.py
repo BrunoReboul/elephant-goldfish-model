@@ -2695,7 +2695,8 @@ def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
   # 4. Removing <= 500 from egm-draft/agents.md
   case_500 = make_case("case_500")
   draft_agents = case_500 / "adapters/scion/templates/egm-draft/agents.md"
-  draft_text = draft_agents.read_text(encoding="utf-8").replace("500", "499")
+  draft_text = draft_agents.read_text(encoding="utf-8").replace("<= 500", "500")
+  assert "500" in draft_text and "<= 500" not in draft_text
   draft_agents.write_text(draft_text, encoding="utf-8")
   with pytest.raises(ValueError, match=r"<= 500"):
     _validate_scion_boundaries_and_sha_pins(case_500, check_git_ancestry=False)
@@ -2703,7 +2704,8 @@ def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
   # 5. Removing <= 2000 from egm-review/agents.md
   case_2000 = make_case("case_2000")
   review_agents = case_2000 / "adapters/scion/templates/egm-review/agents.md"
-  review_text = review_agents.read_text(encoding="utf-8").replace("2000", "1999")
+  review_text = review_agents.read_text(encoding="utf-8").replace("<= 2000", "2000")
+  assert "2000" in review_text and "<= 2000" not in review_text
   review_agents.write_text(review_text, encoding="utf-8")
   with pytest.raises(ValueError, match=r"<= 2000"):
     _validate_scion_boundaries_and_sha_pins(case_2000, check_git_ancestry=False)
