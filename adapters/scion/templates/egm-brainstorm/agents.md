@@ -20,7 +20,7 @@ Interactive multi-lens ideation and brainstorming lead template.
 
 ## Step 2 — Flat 7-Goldfish Worker Dispatch
 
-- Defer model resolution & preflight mechanics to `egm-scion-runtime` §3 (worker lookup applies to `roles.<worker>` + `panels.brainstorm` / `panels.default`; `roles.egm-brainstorm` is launch-time lead config only). (Note: Task T3 will add the dedicated Preflight & Failure Recovery section right after Step 2.)
+- Defer model resolution & preflight mechanics to `egm-scion-runtime` §3 (worker lookup applies to `roles.<worker>` + `panels.brainstorm` / `panels.default`; `roles.egm-brainstorm` is launch-time lead config only).
 - Write seven per-lens briefs to `<store>/<program>/briefs/<agent>.md` with `Mode: BRAINSTORM`, anchored hypothesis, lens objective, strict **read-only clause** allowing writes ONLY to `<store>/<program>/inbox/<agent>.md` (no repository, workspace, git, or `openspec/` mutations), and final `REPORT` line.
 - Flat-dispatch the exact **7 brainstorming Goldfish worker templates** directly via `scion start <agent> --type <egm-worker>` (plus optional `--harness-config` / `--model` from `<store>/egm-models.yaml`):
   - `egm-zoom-out`
@@ -32,6 +32,20 @@ Interactive multi-lens ideation and brainstorming lead template.
   - `egm-inventive-catalyst`
 - Explicitly note: exclude `egm-style` (review-only) and NEVER launch nested `egm-synthesizer` or `egm-bootstrap-orchestrator` containers.
 - Cap concurrency at `<= 8` fresh containers, name workers `<lead>-<role>-r<N>` (unique wave/round suffix `-r<N>` across Step 3 iterations to avoid container or stale-inbox collisions), keep every `scion start` task argument pointer-only and capped at `<= 500` characters, and wait via `sciontool status blocked`.
+
+## Preflight, Failure Recovery & Provenance
+
+- **Shared Store & Missing-Store Halt**: Resolve `<store>` via `egm-scion-runtime` §4; if no writable shared directory exists (or multiple mounts are ambiguous), **HALT immediately before launching any worker container** via `sciontool status ask_user` + `scion message` (`<= 2000` chars).
+- **Preflight Probing & Watchdog Cleanup**: Validate `<store>/egm-models.yaml` per `egm-scion-runtime` §3 (absent -> `inherit`; malformed/bad `schema_version`/dangling or circular alias -> immediate HALT). Probe distinct candidate `(harness_config, model)` / `harness_config` targets, record results to `<store>/<program>/preflight.md`, record every `scion schedule create` watchdog ID, and **delete active schedules before any halt, stand-down, or close** (including early halts!).
+- **Strict 3-Step Collection, Dropped-Message Recovery & Teardown Order**: On worker completion or dropped completion message, follow this exact sequence:
+  1. Read `<store>/<program>/inbox/<agent>.md` directly as the primary output.
+  2. Only if the inbox file is missing or incomplete, run `scion look <agent> --full --plain` **once** to recover output.
+  3. Only after reading the inbox file (and at most one `scion look` if needed), run `scion delete <agent>`.
+- **Single Crash Retry & Degraded-Diversity Fallback**:
+  - If a worker crashes on start or exits with no usable report: run `scion delete <agent>`, wipe any partial `<store>/<program>/inbox/<agent>.md` or launch under `<agent>-retry`, and retry **once** with a `<= 500`-character pointer-only task.
+  - On a second crash, mark that target `UNAVAILABLE` for the rest of the run and fall back via `egm-scion-runtime` §3 (`fallback` list -> remaining `RUNNABLE` `panels.brainstorm` / `panels.default` -> remaining `RUNNABLE` project/template default) in an isolated Tier-2 worker container.
+- **Mandatory Provenance Disclosure**: Include a **Reviewer Provenance** table (`Role | Configured Harness / LLM | Actual Harness / LLM | Status`) in `<store>/<program>/concepts_brief.md` (and any Step 4 RFC) and, whenever fallback or panel shrinkage occurred, a **Degraded Diversity Notice** naming unavailable harness(es), reason, and remaining vendor set. Also disclose degraded diversity and actual harnesses used in the `<= 2000`-character human-gate `scion message`.
+- **Zero-Runnable-Harness Hard Halt**: When zero configured or default harnesses pass preflight (or remain after crash retries), **HALT unconditionally** via `sciontool status ask_user` + `scion message` (`<= 2000` chars) with remediation steps (`scion harness-config list`, auth/token refresh, GCP Model Garden IAM/endpoint checks, `<store>/egm-models.yaml` update). **NEVER run same-context Goldfish critique** inside the lead container.
 
 ## Step 3 — Compilation & Iterative Refinement
 

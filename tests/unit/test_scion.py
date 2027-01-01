@@ -1365,3 +1365,52 @@ def test_brainstorm_lead_workflow_and_handoff(repo_root: Path) -> None:
       ),
       "egm-brainstorm agents.md contract tokens",
   )
+
+
+def test_brainstorm_lead_failure_recovery(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-brainstorm/agents.md enforces preflight, failure recovery, provenance, and teardown ordering."""
+  agents_path = repo_root / "adapters/scion/templates/egm-brainstorm/agents.md"
+  assert agents_path.exists(), "agents.md must exist"
+  raw = agents_path.read_text(encoding="utf-8")
+
+  # Zero /tmp strings
+  assert "/tmp" not in raw, "agents.md must not contain literal /tmp"
+
+  # Preflight, Failure Recovery & Provenance checks
+  _assert_tokens(
+      raw,
+      (
+          "Shared Store & Missing-Store Halt",
+          "HALT immediately before launching any worker container",
+          "<store>/egm-models.yaml",
+          "<store>/<program>/preflight.md",
+          "scion schedule create",
+          "delete active schedules before any halt, stand-down, or close",
+          "Strict 3-Step Collection, Dropped-Message Recovery & Teardown Order",
+          "scion look <agent> --full --plain",
+          "scion delete <agent>",
+          "Single Crash Retry & Degraded-Diversity Fallback",
+          "-retry",
+          "UNAVAILABLE",
+          "fallback",
+          "panels.brainstorm",
+          "panels.default",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+          "Zero-Runnable-Harness Hard Halt",
+          "HALT unconditionally",
+          "NEVER run same-context Goldfish critique",
+          "scion harness-config list",
+          "Model Garden",
+      ),
+      "egm-brainstorm preflight & failure recovery tokens",
+  )
+
+  # Verify strict 3-step teardown ordering: reading inbox before scion look before scion delete
+  recovery_section = _section(raw, "Strict 3-Step Collection", "Single Crash Retry")
+  idx_inbox = recovery_section.index("<store>/<program>/inbox/<agent>.md")
+  idx_look = recovery_section.index("scion look <agent> --full --plain")
+  idx_delete = recovery_section.index("scion delete <agent>")
+  assert idx_inbox < idx_look < idx_delete, "Strict 3-step recovery order must be inbox read -> scion look -> scion delete"
