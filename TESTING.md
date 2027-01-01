@@ -123,6 +123,26 @@ Opt-in integration tests run the live candidate through a temporary Codex market
 EGM_CODEX_LIVE=1 pytest tests/integration/test_codex.py -v
 ```
 
+Tests verify candidate installation, fresh-context reviewer isolation, and workflow artifacts.
+Each test runs with an authenticated Codex CLI in an isolated sandbox.
+See [Codex integration](docs/codex.md).
+
+To test a tagged OpenAI release archive instead of the checkout, download the
+archive and `SHA256SUMS` from the same GitHub release, verify the checksum, then
+run the same suite with the archive path:
+
+```sh
+shasum -a 256 -c --ignore-missing SHA256SUMS
+EGM_CODEX_RELEASE_ZIP=/absolute/path/to/egm-openai-0.1.0.zip \
+  EGM_CODEX_LIVE=1 pytest tests/integration/test_codex.py -v
+```
+
+The test creates a temporary local marketplace around the archive, checks every
+installed archive file byte-for-byte, and removes the temporary plugin and
+marketplace afterward. It consumes authenticated Codex model usage. Record the
+release tag, source commit, archive checksum, host and model versions, and each
+result separately. A failed workflow or missing native evidence is not a pass.
+
 ---
 
 ## Scion Adapter Verification
@@ -151,27 +171,6 @@ To graduate Scion from Phase 1 Experimental to supported status, verify live exe
 4. **Rung 4: Dogfood & Gap Logging**: Conduct dogfooding runs in a real Scion environment, explicitly logging any Scion Hub or broker execution gaps separately.
 
 See the comprehensive [Scion guide](docs/scion.md) for full architecture, design specs, and troubleshooting.
-
-
-Tests verify candidate installation, fresh-context reviewer isolation, and workflow artifacts.
-Each test runs with an authenticated Codex CLI in an isolated sandbox.
-See [Codex integration](docs/codex.md).
-
-To test a tagged OpenAI release archive instead of the checkout, download the
-archive and `SHA256SUMS` from the same GitHub release, verify the checksum, then
-run the same suite with the archive path:
-
-```sh
-shasum -a 256 -c --ignore-missing SHA256SUMS
-EGM_CODEX_RELEASE_ZIP=/absolute/path/to/egm-openai-0.1.0.zip \
-  EGM_CODEX_LIVE=1 pytest tests/integration/test_codex.py -v
-```
-
-The test creates a temporary local marketplace around the archive, checks every
-installed archive file byte-for-byte, and removes the temporary plugin and
-marketplace afterward. It consumes authenticated Codex model usage. Record the
-release tag, source commit, archive checksum, host and model versions, and each
-result separately. A failed workflow or missing native evidence is not a pass.
 
 ---
 
