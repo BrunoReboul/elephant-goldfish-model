@@ -715,7 +715,7 @@ def test_models_yaml_schema(repo_root: Path) -> None:
 
 
 def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
-  """Verifies SKILL.md §3 documents preflight, crash failover, degraded diversity, and provenance disclosure."""
+  """Verifies SKILL.md §3 documents schema, preflight, crash failover, degraded diversity, and provenance disclosure."""
   skill_path = _runtime_skill_path(repo_root)
   raw = skill_path.read_text(encoding="utf-8")
   section_3 = _section(raw, "## 3.", "## 4.")
@@ -731,6 +731,7 @@ def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
           "<lead>-preflight-<target>",
           "scion schedule create",
           "scion delete <probe>",
+          "<store>/<program>/inbox/<probe>.md",
           "preflight.md",
           "double-crash",
           "Degraded diversity",
@@ -743,9 +744,27 @@ def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
           "<= 2000",
           "project and template defaults",
           "unreferenced",
+          "schema_version",
+          "additionalProperties: false",
+          "panels.<lead>",
+          "panels.default",
+          "[a-z0-9-]",
       ),
       "§3 degraded diversity and provenance contract",
   )
+  # Assert 3-tier resolution ordering via index within the 3-Tier Resolution Order subsection
+  sub_3tier = section_3[section_3.index("3-Tier Resolution Order"):]
+  idx_roles = sub_3tier.index("roles.<role>")
+  idx_defaults = sub_3tier.index("defaults")
+  idx_inherit = sub_3tier.index("inherit")
+  assert idx_roles < idx_defaults < idx_inherit, "3-tier resolution ordering must be roles -> defaults -> inherit"
+
+  # Assert fallback precedence ordering via index within the Fallback Chain subsection
+  sub_fb = section_3[section_3.index("Fallback Chain"):]
+  idx_fallback_list = sub_fb.index("fallback")
+  idx_panels = sub_fb.index("panels")
+  idx_default_fb = sub_fb.index("project/template default")
+  assert idx_fallback_list < idx_panels < idx_default_fb, "Fallback precedence ordering must be fallback -> panels -> default"
 
 
 def test_models_zero_harness_halt(repo_root: Path) -> None:
@@ -756,11 +775,16 @@ def test_models_zero_harness_halt(repo_root: Path) -> None:
   _assert_tokens(
       section_3,
       (
+          "zero configured or default",
           "HALT unconditionally",
-          "same-context Goldfish critique",
+          "NEVER run same-context Goldfish critique",
           "sciontool status ask_user",
           "scion message",
           "remediation",
+          "scion harness-config list",
+          "Model Garden",
+          "<store>/egm-models.yaml",
+          "<= 2000",
       ),
       "§3 zero harness hard halt contract",
   )
