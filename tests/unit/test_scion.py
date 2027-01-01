@@ -24,7 +24,7 @@ EXPECTED_GOLDFISH_WORKERS = {
     "egm-inventive-catalyst": "agents/inventive_catalyst.md",
 }
 
-EXPECTED_LEAD_TEMPLATES = ("egm-review",)
+EXPECTED_LEAD_TEMPLATES = ("egm-review", "egm-brainstorm")
 ALLOWED_LEAD_YAML_KEYS = {"schema_version", "description", "agent_instructions", "skills"}
 EXPECTED_REVIEW_LEAD_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
 EXPECTED_REVIEW_LEAD_SKILLS = {
@@ -37,6 +37,19 @@ EXPECTED_REVIEW_LEAD_SKILLS = {
     "egm-drift-report": "skills/egm-drift-report",
     "egm-lite": "skills/egm-lite",
 }
+EXPECTED_BRAINSTORM_WORKERS = (
+    "egm-zoom-out",
+    "egm-comprehension",
+    "egm-design",
+    "egm-implementation-readiness",
+    "egm-codebase-details",
+    "egm-structural",
+    "egm-inventive-catalyst",
+)
+ALLOWED_LEAD_SKILL_ENTRY_KEYS = {"uri", "optional", "as"}
+PINNED_GITHUB_URI_RE = re.compile(
+    r"^https://github\.com/google/elephant-goldfish-model/tree/[0-9a-f]{40}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
+)
 
 ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
 FORBIDDEN_WORKER_YAML_KEYS = {"harness", "harness_config", "explicit_workspace", "config_dir"}
@@ -259,6 +272,51 @@ def test_review_lead_schema_and_uris(repo_root: Path) -> None:
   for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
     if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
       pytest.fail(f"Forked canonical skill found under adapters/scion/skills/: {skill_dir.name}")
+
+
+def test_brainstorm_lead_schema_and_uri(repo_root: Path) -> None:
+  """Verifies egm-brainstorm template layout, manifest schema, and pinned GitHub URIs."""
+  brainstorm_dir = repo_root / "adapters/scion/templates/egm-brainstorm"
+  assert brainstorm_dir.is_dir()
+
+  contents = sorted(p.name for p in brainstorm_dir.iterdir())
+  assert contents == ["agents.md", "scion-agent.yaml"]
+
+  for p in brainstorm_dir.iterdir():
+    assert p.is_file() and not p.is_symlink()
+    assert p.stat().st_size <= MAX_FILE_BYTES
+
+  yaml_path = brainstorm_dir / "scion-agent.yaml"
+  cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+  assert isinstance(cfg, dict)
+  assert set(cfg.keys()) == ALLOWED_LEAD_YAML_KEYS
+  assert cfg["schema_version"] == "1"
+  assert isinstance(cfg["description"], str) and cfg["description"].strip()
+  assert cfg["agent_instructions"] == "agents.md"
+  assert set(cfg.keys()).isdisjoint(
+      DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
+  )
+
+  skills_list = cfg["skills"]
+  assert isinstance(skills_list, list) and len(skills_list) == 2
+  seen_uris = set()
+  for entry in skills_list:
+    assert isinstance(entry, dict)
+    assert set(entry.keys()).issubset(ALLOWED_LEAD_SKILL_ENTRY_KEYS)
+    assert "uri" in entry
+    assert entry.get("optional", False) is False
+    uri = entry["uri"]
+    assert PINNED_GITHUB_URI_RE.match(uri)
+    seen_uris.add(uri)
+
+  assert len(seen_uris) == 2
+  assert any("skills/egm-brainstorm" in u for u in seen_uris)
+  assert any("adapters/scion/skills/egm-scion-runtime" in u for u in seen_uris)
+
+  # Check no local skills dir under adapters/scion/templates/egm-brainstorm
+  assert not (brainstorm_dir / "skills").exists()
+  # Check no forked skills/egm-brainstorm/SKILL.md under adapters/scion/
+  assert not (repo_root / "adapters/scion/skills/egm-brainstorm").exists()
 
 
 def test_runtime_contract_sections(repo_root: Path) -> None:
