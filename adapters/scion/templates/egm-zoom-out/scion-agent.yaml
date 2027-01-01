@@ -1,3 +1,3 @@
 schema_version: "1"
-description: "Skeptical Architect persona focused on high-altitude simplicity, minimalism, YAGNI, and codebase reuse."
-agent_instructions: agents.md
+description: "Stateless egm-zoom-out Goldfish worker template."
+agent_instructions: "agents.md"

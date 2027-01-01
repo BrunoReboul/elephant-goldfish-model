@@ -1,3 +1,3 @@
 schema_version: "1"
-description: "Pragmatic Tech Lead persona verifying that implementation plans contain unambiguous, fully actionable execution instructions without leaving design decisions to the implementer."
-agent_instructions: agents.md
+description: "Stateless egm-implementation-readiness Goldfish worker template."
+agent_instructions: "agents.md"
