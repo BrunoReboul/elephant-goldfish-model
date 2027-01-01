@@ -88,6 +88,9 @@ def _validate_sha(sha: str) -> str:
 def _validate_repo(repo: str) -> str:
   if not isinstance(repo, str) or not repo.isascii() or not bool(re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo)):
     raise ValueError(f"Invalid repository string: {repo!r}")
+  owner, name = repo.split("/", 1)
+  if owner in (".", "..") or name in (".", "..") or ".." in repo:
+    raise ValueError(f"Invalid repository string: {repo!r}")
   return repo
 
 
@@ -98,10 +101,10 @@ def _assert_safe_path(root: Path, path: Path) -> None:
     raise ValueError(f"Path outside root: {path}")
   curr = path
   while True:
+    if curr == root or curr == resolved_root or curr.parent == curr:
+      break
     if curr.is_symlink():
       raise ValueError(f"Symlink detected in path: {curr}")
-    if curr == resolved_root or curr.parent == curr:
-      break
     curr = curr.parent
 
 
@@ -117,7 +120,10 @@ def _parse_canonical_agent(path: Path) -> tuple[str, str]:
       break
   if end_idx is None:
     raise ValueError(f"{path} frontmatter must be closed with ---")
-  fm = yaml.safe_load("\n".join(lines[1:end_idx]))
+  try:
+    fm = yaml.safe_load("\n".join(lines[1:end_idx]))
+  except yaml.YAMLError as exc:
+    raise ValueError(f"{path} has invalid YAML frontmatter: {exc}") from exc
   if not isinstance(fm, dict):
     raise ValueError(f"{path} frontmatter must be a mapping")
   description = fm.get("description")
@@ -151,7 +157,10 @@ def _verify_skill_targets(root: Path, *, check_runtime_skill: bool = True) -> No
           break
       if end_idx is None:
         raise ValueError(f"{skill_md} frontmatter must be closed with ---")
-      fm = yaml.safe_load("\n".join(lines[1:end_idx]))
+      try:
+        fm = yaml.safe_load("\n".join(lines[1:end_idx]))
+      except yaml.YAMLError as exc:
+        raise ValueError(f"{skill_md} has invalid YAML frontmatter: {exc}") from exc
       if not isinstance(fm, dict):
         raise ValueError(f"{skill_md} frontmatter must be a mapping")
       name = fm.get("name")
@@ -199,7 +208,13 @@ def _render_worker_agents_md(canonical_body: str) -> bytes:
   return (f"{WORKER_WRAPPER}\n\n---\n\n{canonical_body}\n").encode("utf-8")
 
 
-def build_expected_files(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_REPO) -> dict[str, bytes]:
+def build_expected_files(
+    root: Path,
+    *,
+    sha: str = PINNED_COMMIT_SHA,
+    repo: str = GITHUB_REPO,
+    for_check: bool = False,
+) -> dict[str, bytes]:
   _validate_sha(sha)
   _validate_repo(repo)
   expected = {}
@@ -209,8 +224,12 @@ def build_expected_files(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str 
     expected[f"adapters/scion/templates/{lead_name}/scion-agent.yaml"] = _render_scion_yaml(description, repo, sha, skill_uris)
     lead_agents_path = root / f"adapters/scion/templates/{lead_name}/agents.md"
     if lead_agents_path.is_file() and not lead_agents_path.is_symlink():
-      lead_data = lead_agents_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-      expected[f"adapters/scion/templates/{lead_name}/agents.md"] = lead_data
+      if lead_agents_path.stat().st_size > MAX_FILE_BYTES:
+        if not for_check:
+          raise ValueError(f"Preserved file exceeds size limit: {lead_agents_path}")
+      else:
+        lead_data = lead_agents_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        expected[f"adapters/scion/templates/{lead_name}/agents.md"] = lead_data
 
   # 8 Worker templates
   for worker_name, canonical_rel in GOLDFISH_WORKERS.items():
@@ -231,7 +250,11 @@ def build_expected_files(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str 
   # Runtime skill SKILL.md
   runtime_skill = root / "adapters/scion/skills/egm-scion-runtime/SKILL.md"
   if runtime_skill.is_file() and not runtime_skill.is_symlink():
-    expected["adapters/scion/skills/egm-scion-runtime/SKILL.md"] = runtime_skill.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if runtime_skill.stat().st_size > MAX_FILE_BYTES:
+      if not for_check:
+        raise ValueError(f"Preserved file exceeds size limit: {runtime_skill}")
+    else:
+      expected["adapters/scion/skills/egm-scion-runtime/SKILL.md"] = runtime_skill.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
   return OrderedDict(sorted(expected.items()))
 
@@ -310,6 +333,7 @@ def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_R
       not _has_symlinked_prefix(runtime_rel, symlinked_rels)
       and runtime_skill_path.is_file()
       and not runtime_skill_path.is_symlink()
+      and runtime_skill_path.stat().st_size <= MAX_FILE_BYTES
   ):
     _verify_skill_targets(root)
   else:
@@ -334,14 +358,14 @@ def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_R
     except OSError:
       pass
 
-  expected = build_expected_files(root, sha=sha, repo=repo)
+  expected = build_expected_files(root, sha=sha, repo=repo, for_check=True)
 
-  preserved_paths = [
+  preserved_paths = {
       *[f"adapters/scion/templates/{lead_name}/agents.md" for lead_name in LEAD_TEMPLATES],
       runtime_rel,
-  ]
+  }
 
-  all_checked_paths = set(expected.keys()) | set(preserved_paths)
+  all_checked_paths = set(expected.keys()) | preserved_paths
 
   for rel in sorted(all_checked_paths):
     if _has_symlinked_prefix(rel, symlinked_rels):
@@ -372,7 +396,7 @@ def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_R
       issues.append(DriftIssue(rel, "lf-line-endings", f"File contains CRLF or CR line endings: {rel}"))
 
     expected_bytes = expected.get(rel)
-    if expected_bytes is not None and raw_bytes != expected_bytes:
+    if rel not in preserved_paths and expected_bytes is not None and raw_bytes != expected_bytes:
       if rel.endswith("/scion-agent.yaml"):
         is_lead = Path(rel).parent.name in LEAD_TEMPLATES
         if is_lead:

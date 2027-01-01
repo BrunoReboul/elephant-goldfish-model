@@ -19,7 +19,12 @@ _SYNC_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts/sync_scion_te
 _SYNC_MOD = runpy.run_path(str(_SYNC_SCRIPT_PATH))
 
 MAX_BODY_BYTES = 24_000
-MAX_FILE_BYTES = _SYNC_MOD["MAX_FILE_BYTES"]
+MAX_FILE_BYTES = 4 * 1024 * 1024
+
+
+def test_max_file_bytes_constant() -> None:
+  """Verifies MAX_FILE_BYTES matches the 4 MiB contract in sync_scion_templates."""
+  assert _SYNC_MOD["MAX_FILE_BYTES"] == MAX_FILE_BYTES
 
 EXPECTED_GOLDFISH_WORKERS = {
     "egm-zoom-out": "agents/zoom_out.md",
@@ -1796,6 +1801,7 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
   check_sync = _SYNC_MOD["check_sync"]
   build_expected_files = _SYNC_MOD["build_expected_files"]
   max_bytes = _SYNC_MOD["MAX_FILE_BYTES"]
+  assert max_bytes == MAX_FILE_BYTES
 
   work = tmp_path / "idem"
   _copy_sync_repo(repo_root, work)
@@ -1856,6 +1862,33 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
   ):
     assert b"\r" not in (work / rel).read_bytes()
   assert check_sync(work) == []
+
+  # CRLF in preserved lead agents.md normalizes to LF while preserving text content
+  preserved_lead = work / "adapters/scion/templates/egm-review/agents.md"
+  expected_lead_lf = preserved_lead.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+  preserved_lead.write_bytes(expected_lead_lf.replace(b"\n", b"\r\n"))
+  sync_templates(work)
+  after_lead_bytes = preserved_lead.read_bytes()
+  assert b"\r" not in after_lead_bytes
+  assert after_lead_bytes == expected_lead_lf
+  assert check_sync(work) == []
+
+  # CLI generate mode (without --check) runs idempotently and passes --check afterward
+  script_path = repo_root / "scripts/sync_scion_templates.py"
+  before_cli_gen = _snapshot_tree(work / "adapters/scion")
+  gen_res = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(work)],
+      capture_output=True,
+      text=True,
+  )
+  assert gen_res.returncode == 0
+  assert _snapshot_tree(work / "adapters/scion") == before_cli_gen
+  chk_res = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(work), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert chk_res.returncode == 0
 
   # Updating a canonical persona prompt, a canonical resource, or passing a new 40-char SHA regenerates cleanly
   updated_agent = work / "agents/zoom_out.md"
@@ -2089,6 +2122,101 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   )
   assert res_ok.returncode == 0
   assert _snapshot_tree(ok_copy) == before_cli_ok
+
+  # (j) max-file-size (> 4 MiB) on preserved lead agents.md and mirrored resource
+  oversize_lead = setup_copy("drift_oversize_lead")
+  lead_rel = "adapters/scion/templates/egm-review/agents.md"
+  (oversize_lead / lead_rel).write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+  before_oversize_lead = _snapshot_tree(oversize_lead)
+  oversize_issues = check_sync(oversize_lead)
+  assert any(i.path == lead_rel and i.rule == "max-file-size" for i in oversize_issues)
+  assert not any(i.path == lead_rel and i.rule == "extra-file" for i in oversize_issues)
+  cli_oversize = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(oversize_lead), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert cli_oversize.returncode == 1
+  assert "max-file-size" in cli_oversize.stderr
+  assert _snapshot_tree(oversize_lead) == before_oversize_lead
+
+  oversize_res = setup_copy("drift_oversize_res")
+  res_rel = "adapters/scion/skills/egm-scion-runtime/resources/execution_instructions.md"
+  (oversize_res / res_rel).write_bytes(b"x" * (MAX_FILE_BYTES + 1))
+  assert_drift(oversize_res, res_rel, "max-file-size")
+
+  # (k) malformed canonical YAML frontmatter exits 1 cleanly without Traceback or disk mutation
+  bad_agent_yaml = setup_copy("bad_agent_yaml")
+  (bad_agent_yaml / "agents/zoom_out.md").write_text("---\nname: [unclosed\n---\nbody\n", encoding="utf-8")
+  before_bad_agent = _snapshot_tree(bad_agent_yaml)
+  cli_bad_agent = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(bad_agent_yaml), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert cli_bad_agent.returncode == 1
+  assert "zoom_out.md" in cli_bad_agent.stderr
+  assert "Traceback" not in cli_bad_agent.stderr
+  assert _snapshot_tree(bad_agent_yaml) == before_bad_agent
+
+  bad_skill_yaml = setup_copy("bad_skill_yaml")
+  (bad_skill_yaml / "skills/egm-review/SKILL.md").write_text("---\nname: [unclosed\n---\nbody\n", encoding="utf-8")
+  before_bad_skill = _snapshot_tree(bad_skill_yaml)
+  cli_bad_skill = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(bad_skill_yaml), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert cli_bad_skill.returncode == 1
+  assert "SKILL.md" in cli_bad_skill.stderr
+  assert "Traceback" not in cli_bad_skill.stderr
+  assert _snapshot_tree(bad_skill_yaml) == before_bad_skill
+
+  # (l) preserved lead agents.md and egm-scion-runtime/SKILL.md CRLF and missing-file drift
+  preserved_crlf = setup_copy("drift_preserved_crlf")
+  runtime_skill_rel = "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  for rel in (lead_rel, runtime_skill_rel):
+    p = preserved_crlf / rel
+    p.write_bytes(p.read_bytes().replace(b"\n", b"\r\n"))
+  before_preserved_crlf = _snapshot_tree(preserved_crlf)
+  crlf_issues = check_sync(preserved_crlf)
+  assert _snapshot_tree(preserved_crlf) == before_preserved_crlf
+  assert any(i.path == lead_rel and i.rule == "lf-line-endings" for i in crlf_issues)
+  assert any(i.path == runtime_skill_rel and i.rule == "lf-line-endings" for i in crlf_issues)
+  assert not any(i.rule in ("persona-body-drift", "resource-mirror-drift") for i in crlf_issues)
+
+  preserved_missing = setup_copy("drift_preserved_missing")
+  (preserved_missing / lead_rel).unlink()
+  (preserved_missing / runtime_skill_rel).unlink()
+  before_preserved_missing = _snapshot_tree(preserved_missing)
+  missing_issues = check_sync(preserved_missing)
+  assert _snapshot_tree(preserved_missing) == before_preserved_missing
+  assert any(i.path == lead_rel and i.rule == "missing-file" for i in missing_issues)
+  assert any(i.path == runtime_skill_rel and i.rule == "missing-file" for i in missing_issues)
+
+  # (m) symlinked --repo-root ancestor succeeds for both check_sync and sync_templates
+  symlink_ancestor_copy = setup_copy("symlink_ancestor_target")
+  link_root = tmp_path / "symlink_to_work"
+  try:
+    link_root.symlink_to(symlink_ancestor_copy, target_is_directory=True)
+  except OSError:
+    pass
+  else:
+    assert check_sync(link_root) == []
+    assert sync_templates(link_root) == []
+    assert check_sync(link_root) == []
+
+  # (n) invalid --repo rejection via Python API and CLI without mutating disk
+  for bad_repo in ("", "no-slash", "a/b/c", "../evil"):
+    with pytest.raises(ValueError):
+      check_sync(base_dir, repo=bad_repo)
+    cli_bad_repo = subprocess.run(
+        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--repo", bad_repo],
+        capture_output=True,
+        text=True,
+    )
+    assert cli_bad_repo.returncode == 1
+    assert _snapshot_tree(base_dir) == before_base
 
 
 def test_ci_runs_scion_check(repo_root: Path) -> None:
