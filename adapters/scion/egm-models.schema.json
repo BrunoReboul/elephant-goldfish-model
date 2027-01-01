@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1"
+    },
+    "defaults": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "inherit"
+        },
+        {
+          "$ref": "#/definitions/roleSpec"
+        }
+      ]
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "inherit"
+          },
+          {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "const": "inherit"
+            }
+          },
+          {
+            "$ref": "#/definitions/roleSpec"
+          }
+        ]
+      }
+    },
+    "panels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "$ref": "#/definitions/targetSpec"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "definitions": {
+    "targetSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "harness_config"
+      ],
+      "properties": {
+        "harness_config": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "roleSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "harness_config"
+      ],
+      "properties": {
+        "harness_config": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "fallback": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/targetSpec"
+          }
+        }
+      }
+    }
+  }
+}

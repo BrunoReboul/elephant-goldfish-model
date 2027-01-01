@@ -3,9 +3,11 @@
 
 """Offline contracts for the Scion runtime skill and mirrored resources."""
 
+import json
 from pathlib import Path
 import re
 
+import pytest
 import yaml
 
 MAX_BODY_BYTES = 24_000
@@ -424,4 +426,495 @@ def test_runtime_store_and_boundary_invariants(repo_root: Path) -> None:
           "(Recommended)",
       ),
       "§5 human surface",
+  )
+
+def _load_models_schema(repo_root: Path) -> dict:
+  schema_path = repo_root / "adapters/scion/egm-models.schema.json"
+  assert schema_path.is_file() and not schema_path.is_symlink()
+  assert schema_path.stat().st_size <= MAX_FILE_BYTES
+  return json.loads(schema_path.read_text(encoding="utf-8"))
+
+
+def _validate_models_config(config_data: dict, schema: dict) -> None:
+  if not isinstance(config_data, dict):
+    raise ValueError("Models config must be a dictionary")
+
+  expected_version = schema["properties"]["schema_version"]["const"]
+  if config_data.get("schema_version") != expected_version:
+    raise ValueError(f"Invalid schema_version: {config_data.get('schema_version')} (expected {expected_version})")
+
+  allowed_top = set(schema["properties"].keys())
+  for k in config_data.keys():
+    if k not in allowed_top:
+      raise ValueError(f"Unknown top-level key: {k}")
+
+  role_spec_def = schema["definitions"]["roleSpec"]
+  target_spec_def = schema["definitions"]["targetSpec"]
+  allowed_target_keys = set(target_spec_def["properties"].keys())
+  required_role_keys = set(role_spec_def.get("required", []))
+  required_target_keys = set(target_spec_def.get("required", []))
+
+  def _validate_target_spec(spec, context_name):
+    if not isinstance(spec, dict):
+      raise ValueError(f"{context_name} must be a dictionary")
+    for k in spec.keys():
+      if k not in allowed_target_keys:
+        raise ValueError(f"Unknown key {k!r} in {context_name}")
+    for rk in required_target_keys:
+      if rk not in spec or not spec[rk]:
+        raise ValueError(f"Missing required key {rk!r} in {context_name}")
+    if "harness_config" in spec and (not isinstance(spec["harness_config"], str) or not spec["harness_config"].strip()):
+      raise ValueError(f"harness_config in {context_name} must be a non-empty string")
+    if "model" in spec and (not isinstance(spec["model"], str) or not spec["model"].strip()):
+      raise ValueError(f"model in {context_name} must be a non-empty string")
+
+  def _validate_role_spec(spec, context_name):
+    if not isinstance(spec, dict):
+      raise ValueError(f"{context_name} must be a dictionary")
+    allowed_role_keys = set(role_spec_def["properties"].keys())
+    for k in spec.keys():
+      if k not in allowed_role_keys:
+        raise ValueError(f"Unknown key {k!r} in {context_name}")
+    for rk in required_role_keys:
+      if rk not in spec or not spec[rk]:
+        raise ValueError(f"Missing required key {rk!r} in {context_name}")
+    if "harness_config" in spec and (not isinstance(spec["harness_config"], str) or not spec["harness_config"].strip()):
+      raise ValueError(f"harness_config in {context_name} must be a non-empty string")
+    if "model" in spec and (not isinstance(spec["model"], str) or not spec["model"].strip()):
+      raise ValueError(f"model in {context_name} must be a non-empty string")
+    if "fallback" in spec:
+      fb = spec["fallback"]
+      if not isinstance(fb, list):
+        raise ValueError(f"fallback in {context_name} must be a list")
+      for idx, item in enumerate(fb):
+        _validate_target_spec(item, f"{context_name} fallback[{idx}]")
+
+  # Validate defaults if present
+  if "defaults" in config_data:
+    defaults = config_data.get("defaults")
+    if defaults is not None:
+      if defaults == "inherit":
+        pass
+      elif isinstance(defaults, dict):
+        _validate_role_spec(defaults, "defaults")
+      else:
+        raise ValueError("defaults must be 'inherit' or a roleSpec dict")
+    else:
+      raise ValueError("defaults cannot be None")
+
+  # Validate roles if present
+  if "roles" in config_data:
+    roles = config_data.get("roles")
+    if roles is not None:
+      if not isinstance(roles, dict):
+        raise ValueError("roles must be a dictionary")
+      for r_name, r_spec in roles.items():
+        if r_spec == "inherit":
+          continue
+        elif isinstance(r_spec, str):
+          if not r_spec.strip():
+            raise ValueError(f"Role alias for {r_name} cannot be empty")
+        elif isinstance(r_spec, dict):
+          _validate_role_spec(r_spec, f"role {r_name!r}")
+        else:
+          raise ValueError(f"Invalid role spec type for {r_name!r}")
+    else:
+      raise ValueError("roles cannot be None")
+
+  # Validate panels if present
+  if "panels" in config_data:
+    panels = config_data.get("panels")
+    if panels is not None:
+      if not isinstance(panels, dict):
+        raise ValueError("panels must be a dictionary")
+      for p_name, p_items in panels.items():
+        if not isinstance(p_items, list) or len(p_items) == 0:
+          raise ValueError(f"Panel {p_name!r} must be a non-empty list")
+        for idx, item in enumerate(p_items):
+          if isinstance(item, str):
+            if not item.strip():
+              raise ValueError(f"Panel {p_name!r} item[{idx}] cannot be an empty string")
+          elif isinstance(item, dict):
+            _validate_target_spec(item, f"panel {p_name!r} item[{idx}]")
+          else:
+            raise ValueError(f"Invalid panel item type in {p_name!r}")
+    else:
+      raise ValueError("panels cannot be None")
+
+
+def _resolve_model_role(role_name: str, config_data: dict | None) -> str | dict:
+  if config_data is None:
+    return "inherit"
+  if "roles" in config_data and config_data["roles"] is None:
+    raise ValueError("roles cannot be None")
+  roles = config_data.get("roles", {})
+  if not isinstance(roles, dict):
+    raise ValueError("roles must be a dictionary")
+  if role_name not in roles:
+    defaults = config_data.get("defaults")
+    return defaults if defaults is not None else "inherit"
+  visited: set[str] = set()
+  curr = role_name
+  while True:
+    if curr in visited:
+      raise ValueError(f"Circular role alias detected involving {curr!r}")
+    visited.add(curr)
+    val = roles[curr]
+    if val == "inherit" or isinstance(val, dict):
+      return val
+    if isinstance(val, str):
+      if val not in roles:
+        raise ValueError(f"Dangling role alias: {curr!r} -> {val!r}")
+      curr = val
+      continue
+    raise ValueError(f"Invalid role spec for {curr!r}")
+
+
+def test_models_yaml_schema(repo_root: Path) -> None:
+  """Verifies egm-models.schema.json, egm-models.example.yaml, and validation/resolution helpers."""
+  schema = _load_models_schema(repo_root)
+  assert schema["$schema"] == "http://json-schema.org/draft-07/schema#"
+  assert schema["required"] == ["schema_version"]
+
+  # Verify schema oneOf has not: const: inherit on alias branch
+  roles_schema = schema["properties"]["roles"]["additionalProperties"]["oneOf"]
+  alias_branch = None
+  for branch in roles_schema:
+    if branch.get("type") == "string" and "not" in branch:
+      alias_branch = branch
+      break
+  assert alias_branch is not None, "Missing not: const: inherit on roles oneOf alias branch"
+  assert alias_branch["not"].get("const") == "inherit"
+
+  example_path = repo_root / "adapters/scion/egm-models.example.yaml"
+  assert example_path.is_file() and not example_path.is_symlink()
+  assert example_path.stat().st_size <= MAX_FILE_BYTES
+
+  raw_example = example_path.read_text(encoding="utf-8")
+  assert "/tmp" not in raw_example, "Example YAML must not contain /tmp paths"
+
+  # Secret-hygiene checks
+  secret_patterns = [
+      r"sk-[a-zA-Z0-9]{20,}",
+      r"AIza[0-9A-Za-z-_]{35}",
+      r"ghp_[a-zA-Z0-9]{36}",
+      r"ya29\.[0-9A-Za-z-_]+",
+      r"BEGIN PRIVATE KEY",
+  ]
+  for pat in secret_patterns:
+    assert not re.search(pat, raw_example), f"Secret pattern matched in example YAML: {pat}"
+
+  forbidden_keys = {"api_key", "token", "secret", "password", "credential"}
+  config = yaml.safe_load(raw_example)
+
+  def _check_no_secrets(node):
+    if isinstance(node, dict):
+      for k, v in node.items():
+        assert k.lower() not in forbidden_keys, f"Forbidden sensitive key found: {k}"
+        _check_no_secrets(v)
+    elif isinstance(node, list):
+      for item in node:
+        _check_no_secrets(item)
+
+  _check_no_secrets(config)
+
+  # Validate example against schema loader
+  _validate_models_config(config, schema)
+
+  # Verify all 8 Goldfish worker roles present in example roles
+  roles = config.get("roles", {})
+  for worker in EXPECTED_GOLDFISH_WORKERS.keys():
+    assert worker in roles, f"Example YAML missing Goldfish worker role: {worker}"
+
+  # Verify explicit `"inherit"` entry (`"inherit" in roles.values()`)
+  assert "inherit" in roles.values(), "Example YAML roles must include an explicit 'inherit' entry"
+
+  # Verify all 4 Scion harnesses used across roles/panels
+  configured_harnesses = set()
+  defaults = config.get("defaults")
+  if isinstance(defaults, dict) and "harness_config" in defaults:
+    configured_harnesses.add(defaults["harness_config"])
+  roles = config.get("roles", {})
+  for r_name, r_spec in roles.items():
+    if isinstance(r_spec, dict):
+      if "harness_config" in r_spec:
+        configured_harnesses.add(r_spec["harness_config"])
+      for fb in r_spec.get("fallback", []):
+        if isinstance(fb, dict) and "harness_config" in fb:
+          configured_harnesses.add(fb["harness_config"])
+  panels = config.get("panels", {})
+  for p_name, p_items in panels.items():
+    for item in p_items:
+      if isinstance(item, dict) and "harness_config" in item:
+        configured_harnesses.add(item["harness_config"])
+  for harness in ("claude", "gemini", "codex", "antigravity"):
+    assert harness in configured_harnesses, f"Example YAML missing Scion harness: {harness}"
+
+  # Invoke _resolve_model_role for every key in config["roles"]
+  for r_name in roles.keys():
+    _resolve_model_role(r_name, config)
+
+  # Assert every custom non-standard key in config["roles"] (any key not in the standard 8 Goldfish workers + 3 leads + egm-brainstorm) is referenced by at least one alias value in config["roles"]
+  standard_roles = set(EXPECTED_GOLDFISH_WORKERS.keys()) | {"egm-review", "egm-brainstorm"}
+  custom_roles = [k for k in roles.keys() if k not in standard_roles]
+  all_alias_values = {v for v in roles.values() if isinstance(v, str)}
+  for cr in custom_roles:
+    assert cr in all_alias_values, f"Custom role {cr!r} is not referenced by any alias in roles"
+
+  # Verify at least 2 distinct publishers/ Model Garden model strings
+  all_text = json.dumps(config)
+  publishers_matches = re.findall(r"publishers/[a-zA-Z0-9-_./@]+", all_text)
+  assert len(set(publishers_matches)) >= 2, f"Expected at least 2 distinct publishers/ models, found {publishers_matches}"
+
+  # Verify explicit inherit and role alias
+  assert config.get("defaults") == "inherit"
+  assert roles.get("egm-structural") == "egm-style"
+
+  # Verify panels exist and are non-empty
+  panels = config.get("panels", {})
+  assert "default" in panels and len(panels["default"]) > 0
+  assert "brainstorm" in panels and len(panels["brainstorm"]) > 0
+  assert "review" in panels and len(panels["review"]) > 0
+
+  # Synthetic valid/invalid test cases
+  assert _resolve_model_role("egm-zoom-out", None) == "inherit"
+
+  # Omitted role with defaults: inherit
+  cfg_inherit_defaults = {"schema_version": "1", "defaults": "inherit", "roles": {}}
+  _validate_models_config(cfg_inherit_defaults, schema)
+  assert _resolve_model_role("egm-zoom-out", cfg_inherit_defaults) == "inherit"
+
+  # Omitted role with explicit defaults roleSpec
+  cfg_spec_defaults = {
+      "schema_version": "1",
+      "defaults": {"harness_config": "claude", "model": "medium"},
+      "roles": {},
+  }
+  _validate_models_config(cfg_spec_defaults, schema)
+  assert _resolve_model_role("egm-zoom-out", cfg_spec_defaults) == {
+      "harness_config": "claude",
+      "model": "medium",
+  }
+
+  # Transitive role alias
+  cfg_transitive = {
+      "schema_version": "1",
+      "roles": {
+          "a": "b",
+          "b": {"harness_config": "claude", "model": "large"},
+      },
+  }
+  _validate_models_config(cfg_transitive, schema)
+  assert _resolve_model_role("a", cfg_transitive) == {
+      "harness_config": "claude",
+      "model": "large",
+  }
+
+  # Cyclic role alias raises ValueError
+  cfg_cyclic = {
+      "schema_version": "1",
+      "roles": {
+          "a": "b",
+          "b": "a",
+      },
+  }
+  with pytest.raises(ValueError, match="Circular role alias"):
+    _resolve_model_role("a", cfg_cyclic)
+
+  # Verify Dangling role alias raises ValueError
+  with pytest.raises(ValueError, match="Dangling role alias"):
+    _resolve_model_role("a", {"schema_version": "1", "roles": {"a": "missing-role"}})
+
+  # Verify non-object string inside fallback raises ValueError
+  cfg_bad_fallback = {
+      "schema_version": "1",
+      "roles": {
+          "egm-zoom-out": {
+              "harness_config": "claude",
+              "fallback": ["claude"],
+          }
+      },
+  }
+  with pytest.raises(ValueError, match="fallback"):
+    _validate_models_config(cfg_bad_fallback, schema)
+
+  # Verify unknown key inside roleSpec raises ValueError
+  cfg_unknown_rolespec = {
+      "schema_version": "1",
+      "roles": {
+          "egm-zoom-out": {"harness_config": "claude", "extra": 1},
+      },
+  }
+  with pytest.raises(ValueError, match="Unknown key 'extra'"):
+    _validate_models_config(cfg_unknown_rolespec, schema)
+
+  # Verify empty panels list raises ValueError
+  cfg_empty_panel = {
+      "schema_version": "1",
+      "panels": {"default": []},
+  }
+  with pytest.raises(ValueError, match="must be a non-empty list"):
+    _validate_models_config(cfg_empty_panel, schema)
+
+  # Verify wrong schema_version raises ValueError
+  cfg_wrong_version = {"schema_version": "2"}
+  with pytest.raises(ValueError, match="Invalid schema_version"):
+    _validate_models_config(cfg_wrong_version, schema)
+
+  # Unknown top-level key raises ValueError
+  cfg_unknown_key = {"schema_version": "1", "unknown_field": True}
+  with pytest.raises(ValueError, match="Unknown top-level key"):
+    _validate_models_config(cfg_unknown_key, schema)
+
+  # Missing harness_config in roleSpec raises ValueError
+  cfg_missing_harness = {
+      "schema_version": "1",
+      "roles": {
+          "egm-zoom-out": {"model": "large"},
+      },
+  }
+  with pytest.raises(ValueError, match="Missing required key 'harness_config'"):
+    _validate_models_config(cfg_missing_harness, schema)
+
+  # REV-004 negative test cases: defaults: None, roles: None, panels: None
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "defaults": None}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "roles": None}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "panels": None}, schema)
+  with pytest.raises(ValueError):
+    _resolve_model_role("egm-zoom-out", {"schema_version": "1", "roles": None})
+  with pytest.raises(ValueError, match="roles must be a dictionary"):
+    _resolve_model_role("egm-zoom-out", {"schema_version": "1", "roles": []})
+
+  # REV-005 negative test cases:
+  # - invalid defaults (non-"inherit" string or unknown key in defaults dict)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "defaults": "invalid"}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "defaults": {"harness_config": "claude", "unknown_key": 1}}, schema)
+
+  # - invalid roles value types (e.g. integer/list value under roles)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "roles": {"egm-zoom-out": 123}}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "roles": {"egm-zoom-out": ["claude"]}}, schema)
+
+  # - invalid panels item shapes (non-dict/non-str item, empty string, unknown key, missing harness_config in dict item, empty panel array)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "panels": {"default": [123]}}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "panels": {"default": ["   "]}}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "panels": {"default": [{"harness_config": "claude", "bad_key": 1}]}}, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({"schema_version": "1", "panels": {"default": [{"model": "large"}]}}, schema)
+
+  # - invalid fallback item constraints (unknown key, missing harness_config, non-list)
+  with pytest.raises(ValueError):
+    _validate_models_config({
+        "schema_version": "1",
+        "roles": {
+            "egm-zoom-out": {
+                "harness_config": "claude",
+                "fallback": [{"harness_config": "claude", "unknown_key": 1}]
+            }
+        }
+    }, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({
+        "schema_version": "1",
+        "roles": {
+            "egm-zoom-out": {
+                "harness_config": "claude",
+                "fallback": [{"model": "large"}]
+            }
+        }
+    }, schema)
+  with pytest.raises(ValueError):
+    _validate_models_config({
+        "schema_version": "1",
+        "roles": {
+            "egm-zoom-out": {
+                "harness_config": "claude",
+                "fallback": "not-a-list"
+            }
+        }
+    }, schema)
+
+
+def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
+  """Verifies SKILL.md §3 documents schema, preflight, crash failover, degraded diversity, and provenance disclosure."""
+  skill_path = _runtime_skill_path(repo_root)
+  raw = skill_path.read_text(encoding="utf-8")
+  section_3 = _section(raw, "## 3.", "## 4.")
+  _assert_tokens(
+      section_3,
+      (
+          "scion start",
+          "--harness-config",
+          "--model",
+          "listed is not runnable",
+          "scion harness-config list",
+          "(harness_config, model)",
+          "<lead>-preflight-<target>",
+          "scion schedule create",
+          "scion delete <probe>",
+          "<store>/<program>/inbox/<probe>.md",
+          "<store>/<program>/preflight.md",
+          "double-crash",
+          "Degraded diversity",
+          "completed (fallback)",
+          "egm-review-loop",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+          "<= 2000",
+          "project and template defaults",
+          "unreferenced",
+          "schema_version",
+          "additionalProperties: false",
+          "panels.<lead>",
+          "panels.default",
+          "[a-z0-9-]",
+      ),
+      "§3 degraded diversity and provenance contract",
+  )
+  # Assert 3-tier resolution ordering via index within the 3-Tier Resolution Order subsection
+  sub_3tier = section_3[section_3.index("3-Tier Resolution Order"):].splitlines()[0]
+  idx_roles = sub_3tier.index("roles.<role>")
+  idx_defaults = sub_3tier.index("defaults")
+  idx_inherit = sub_3tier.index("inherit")
+  assert idx_roles < idx_defaults < idx_inherit, "3-tier resolution ordering must be roles -> defaults -> inherit"
+
+  # Assert fallback precedence ordering via index within the Fallback Chain subsection
+  sub_fb = section_3[section_3.index("Fallback Chain"):].splitlines()[0]
+  idx_fallback_list = sub_fb.index("fallback")
+  idx_panels = sub_fb.index("panels")
+  idx_default_fb = sub_fb.index("project/template default")
+  assert idx_fallback_list < idx_panels < idx_default_fb, "Fallback precedence ordering must be fallback -> panels -> default"
+
+
+def test_models_zero_harness_halt(repo_root: Path) -> None:
+  """Verifies SKILL.md §3 mandates unconditional hard halt and ask_user on zero runnable harnesses."""
+  skill_path = _runtime_skill_path(repo_root)
+  raw = skill_path.read_text(encoding="utf-8")
+  section_3 = _section(raw, "## 3.", "## 4.")
+  _assert_tokens(
+      section_3,
+      (
+          "zero configured or default",
+          "HALT unconditionally",
+          "NEVER run same-context Goldfish critique",
+          "sciontool status ask_user",
+          "scion message",
+          "remediation",
+          "scion harness-config list",
+          "Model Garden",
+          "<store>/egm-models.yaml",
+          "<= 2000",
+      ),
+      "§3 zero harness hard halt contract",
   )

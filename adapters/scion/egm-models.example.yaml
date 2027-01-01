@@ -1,0 +1,109 @@
+# ==============================================================================
+# Elephant-Goldfish Model (EGM) — Scion Models & Harness Configuration
+# ==============================================================================
+# Copy this file to <store>/egm-models.yaml (e.g. /scion-volumes/scratchpad/egm/egm-models.yaml).
+# Keep this file outside git working trees and outside openspec/.
+# NEVER place API keys, bearer tokens, passwords, private GCP project IDs, or credentials
+# in this file. Scion harness-configs manage authentication securely via Hub secrets.
+#
+# Roles-Not-Models Rule:
+# Scion schedules workers via: scion start <agent> --type <egm-worker> --harness-config <h> --model <m>
+# Do NOT create per-model template forks; map role names to registered Scion harness-configs.
+# Model string syntax depends entirely on the target harness_config (e.g., Scion size alias,
+# vendor ID, or GCP Model Garden identifier like publishers/google/models/gemini-2.5-pro).
+# ==============================================================================
+
+schema_version: "1"
+
+defaults: inherit
+
+roles:
+  # Explicit inherit role entry (lead role inheriting project/template defaults)
+  egm-review: inherit
+
+  # 1. Zoom Out (Strategic alignment and boundary check)
+  egm-zoom-out:
+    harness_config: claude
+    model: large
+    fallback:
+      - harness_config: gemini
+        model: publishers/google/models/gemini-2.5-pro
+      - harness_config: antigravity
+
+  # 2. Comprehension (Repository overview and codebase navigation)
+  egm-comprehension:
+    harness_config: gemini
+    model: publishers/google/models/gemini-2.5-pro
+    fallback:
+      - harness_config: codex
+      - harness_config: claude
+
+  # 3. Design Critic (Architectural critique and boundary enforcement)
+  egm-design:
+    harness_config: claude
+    model: publishers/anthropic/models/claude-sonnet-4@20250514
+    fallback:
+      - harness_config: antigravity
+      - harness_config: gemini
+
+  # 4. Implementation Readiness (Checklist validation and test planning)
+  egm-implementation-readiness:
+    harness_config: codex
+    fallback:
+      - harness_config: claude
+      - harness_config: gemini
+        model: publishers/meta/models/llama-3.3-70b-instruct-maas
+
+  # 5. Codebase Details (Low-level symbol tracing and dependency graph navigation)
+  egm-codebase-details:
+    harness_config: gemini
+    model: publishers/google/models/gemini-2.5-pro
+    fallback:
+      - harness_config: codex
+
+  # 6. Structural Critique (Modularity, coupling, and separation of concerns)
+  egm-structural: egm-style
+
+  # 7. Style & Conventions (Idiomatic patterns and formatting standards)
+  egm-style:
+    harness_config: claude
+    model: medium
+    fallback:
+      - harness_config: antigravity
+
+  # 8. Inventive Catalyst (Alternative design exploration and orthogonal angles)
+  egm-inventive-catalyst:
+    harness_config: antigravity
+    fallback:
+      - harness_config: gemini
+        model: publishers/google/models/gemini-2.5-pro
+      - harness_config: claude
+
+  # Reusable alias for rigorous critique roles
+  deep-critic:
+    harness_config: claude
+    model: large
+
+  egm-brainstorm: deep-critic
+
+panels:
+  default:
+    - harness_config: claude
+      model: large
+    - harness_config: gemini
+      model: publishers/google/models/gemini-2.5-pro
+    - harness_config: codex
+    - harness_config: antigravity
+
+  brainstorm:
+    - harness_config: claude
+    - harness_config: gemini
+      model: publishers/google/models/gemini-2.5-pro
+    - harness_config: antigravity
+
+  review:
+    - harness_config: claude
+      model: large
+    - harness_config: codex
+    - harness_config: gemini
+      model: publishers/google/models/gemini-2.5-pro
