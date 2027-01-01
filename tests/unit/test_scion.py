@@ -24,6 +24,20 @@ EXPECTED_GOLDFISH_WORKERS = {
     "egm-inventive-catalyst": "agents/inventive_catalyst.md",
 }
 
+EXPECTED_LEAD_TEMPLATES = ("egm-review",)
+ALLOWED_LEAD_YAML_KEYS = {"schema_version", "description", "agent_instructions", "skills"}
+EXPECTED_REVIEW_LEAD_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
+EXPECTED_REVIEW_LEAD_SKILLS = {
+    "egm-scion-runtime": "adapters/scion/skills/egm-scion-runtime",
+    "egm-review": "skills/egm-review",
+    "egm-review-loop": "skills/egm-review-loop",
+    "egm-resolve": "skills/egm-resolve",
+    "egm": "skills/egm",
+    "egm-bootstrap": "skills/egm-bootstrap",
+    "egm-drift-report": "skills/egm-drift-report",
+    "egm-lite": "skills/egm-lite",
+}
+
 ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
 FORBIDDEN_WORKER_YAML_KEYS = {"harness", "harness_config", "explicit_workspace", "config_dir"}
 IGNORED_WORKER_ENV_KEYS = {"image", "resources", "volumes", "kubernetes", "hub", "telemetry"}
@@ -165,7 +179,7 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
     )
 
   actual_template_dirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
-  assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS)
+  assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS) | set(EXPECTED_LEAD_TEMPLATES)
 
   loose_files = [p for p in templates_root.iterdir() if not p.is_dir()]
   assert not loose_files, f"Found loose files directly under templates: {loose_files}"
@@ -187,6 +201,64 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
     assert set(cfg.keys()).isdisjoint(
         DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
     )
+
+
+def test_review_lead_schema_and_uris(repo_root: Path) -> None:
+  """Verifies egm-review lead template scion-agent.yaml and skills contract."""
+  review_dir = repo_root / "adapters/scion/templates/egm-review"
+  assert review_dir.is_dir(), f"Missing review lead template directory: {review_dir}"
+  contents = sorted(p.name for p in review_dir.iterdir())
+  assert contents == ["agents.md", "scion-agent.yaml"], "egm-review must contain exactly agents.md and scion-agent.yaml"
+
+  for p in review_dir.iterdir():
+    assert p.is_file() and not p.is_symlink()
+    assert p.stat().st_size <= MAX_FILE_BYTES
+
+  yaml_path = review_dir / "scion-agent.yaml"
+  cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+  assert isinstance(cfg, dict)
+  assert set(cfg.keys()) == ALLOWED_LEAD_YAML_KEYS
+  assert cfg["schema_version"] == "1"
+  assert cfg["agent_instructions"] == "agents.md"
+  assert isinstance(cfg["description"], str) and cfg["description"].strip()
+  assert set(cfg.keys()).isdisjoint(
+      FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS | DISALLOWED_MODEL_PIN_KEYS
+  )
+
+  skills = cfg.get("skills")
+  assert isinstance(skills, list) and len(skills) == 8
+  seen_uris = set()
+  extracted_skills = {}
+  sha_set = set()
+
+  uri_pattern = re.compile(r"^https://github\.com/google/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+
+  for entry in skills:
+    assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
+    uri = entry["uri"]
+    assert uri not in seen_uris, f"Duplicate skill URI: {uri}"
+    seen_uris.add(uri)
+
+    m = uri_pattern.match(uri)
+    assert m, f"Invalid skill URI format: {uri}"
+    sha, rel = m.groups()
+    sha_set.add(sha)
+
+    skill_name = Path(rel).name
+    extracted_skills[skill_name] = rel
+
+    skill_md = repo_root / rel / "SKILL.md"
+    assert skill_md.is_file(), f"Missing skill file: {skill_md}"
+    fm, _, _ = _parse_skill(skill_md)
+    assert fm.get("name") == skill_name
+
+  assert len(sha_set) == 1, f"Expected all skills to share a single SHA, found: {sha_set}"
+  assert sha_set.pop() == EXPECTED_REVIEW_LEAD_SHA
+  assert extracted_skills == EXPECTED_REVIEW_LEAD_SKILLS
+
+  for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
+    if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
+      pytest.fail(f"Forked canonical skill found under adapters/scion/skills/: {skill_dir.name}")
 
 
 def test_runtime_contract_sections(repo_root: Path) -> None:
@@ -918,3 +990,261 @@ def test_models_zero_harness_halt(repo_root: Path) -> None:
       ),
       "§3 zero harness hard halt contract",
   )
+
+
+def test_review_lead_dispatch_and_handoff(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-review/agents.md implements core dispatch, preflights, and handoffs."""
+  path = repo_root / "adapters/scion/templates/egm-review/agents.md"
+  assert path.is_file(), f"{path} must exist and be a regular file"
+  content = path.read_text(encoding="utf-8")
+  assert not content.startswith("---"), f"{path} must not contain YAML frontmatter"
+  assert len(content.encode("utf-8")) <= MAX_BODY_BYTES
+  assert len(content.encode("utf-8")) <= MAX_FILE_BYTES
+  assert "/tmp" not in content
+  assert "--template" not in content
+
+  # Verify section ordering matches technical_design.md §3 (1 -> 2 -> 3 -> 4 -> 5 -> 6)
+  section_headings = (
+      "## 1. Role & Runtime Bootstrap",
+      "## 2. Task Intake & Secondary Skill Routing",
+      "## 3. Mandatory Preflights & Hard Halts",
+      "## 4. Preset Selection, Flat Goldfish Dispatch & Recovery",
+      "## 5. In-Context Consolidation, Resolution & Provenance Disclosure",
+      "## 6. OpenSpec Missing-CLI Matrix & Human Surface",
+  )
+  _assert_tokens(content, section_headings, "review lead section headings")
+  indices = [content.index(heading) for heading in section_headings]
+  assert indices == sorted(indices), (
+      "egm-review/agents.md sections must follow technical_design.md ordering (1..6)"
+  )
+
+  # Verify bootstrap tokens
+  _assert_tokens(
+      content,
+      (
+          "ls -d $HOME/.*/skills/*/",
+          "egm-scion-runtime",
+          "disable-model-invocation",
+          "<skills_root>/egm-scion-runtime/resources/",
+      ),
+      "review lead bootstrap tokens",
+  )
+
+  # Verify intake preflights, scoping bypass, model config halts, and shared-store precedence
+  section_3 = _section(
+      content,
+      "## 3. Mandatory Preflights & Hard Halts",
+      "## 4. Preset Selection, Flat Goldfish Dispatch & Recovery",
+  )
+  _assert_tokens(
+      section_3,
+      (
+          "TargetFile",
+          "GoldfishContext",
+          "Attachments",
+          "unreadable input",
+          "bypass",
+          "smoke probe",
+          "egm-drift-report",
+          "egm-brainstorm",
+          "egm-draft",
+          "egm-in-chat",
+          "$EGM_STORE",
+          "/scion-volumes/scratchpad/egm/",
+          "/scion-volumes/<name>/egm/",
+          "missing-store",
+          "<store>/egm-models.yaml",
+          "inherit",
+          "schema_version",
+          "dangling",
+          "circular",
+          "immediate hard halt",
+          "(harness_config, model)",
+          "<lead>-preflight-<target>",
+          "scion schedule create",
+          "<store>/<program>/preflight.md",
+          "unconditional hard halt",
+          "same-context Goldfish critique",
+      ),
+      "review lead preflight and store tokens",
+  )
+  assert (
+      section_3.index("$EGM_STORE")
+      < section_3.index("/scion-volumes/scratchpad/egm/")
+      < section_3.index("/scion-volumes/<name>/egm/")
+      < section_3.index("missing-store")
+  ), "Shared-store resolution precedence must follow $EGM_STORE -> scratchpad -> single mount -> missing-store"
+
+  # Verify preset selection gate
+  _assert_tokens(
+      content,
+      (
+          "Step 2",
+          "preset selection gate",
+      ),
+      "review lead preset selection gate tokens",
+  )
+
+  # Verify worker templates and dispatch
+  _assert_tokens(
+      content,
+      (
+          "egm-zoom-out",
+          "egm-comprehension",
+          "egm-design",
+          "egm-implementation-readiness",
+          "egm-codebase-details",
+          "egm-structural",
+          "egm-style",
+          "egm-inventive-catalyst",
+          "flat direct dispatch",
+          "<= 8",
+          "<lead>-<role>-<unit>",
+          "<store>/<program>/briefs/<agent>.md",
+          "<store>/<program>/inbox/<agent>.md",
+          "<= 500",
+          "scion start",
+          "--type",
+          "REPORT",
+          "read-only clause",
+          "sciontool status blocked",
+      ),
+      "review lead worker dispatch tokens",
+  )
+
+  # Verify strict 3-step teardown ordering and crash retry
+  _assert_tokens(
+      content,
+      (
+          "3-step teardown",
+          "scion look <agent> --full --plain",
+          "scion delete <agent>",
+          "single crash retry",
+          "-retry",
+          "inbox wipe",
+      ),
+      "review lead teardown ordering and retry tokens",
+  )
+  teardown_section = content[content.index("3-step teardown"):]
+  assert (
+      teardown_section.index("<store>/<program>/inbox/<agent>.md")
+      < teardown_section.index("scion look <agent> --full --plain")
+      < teardown_section.index("scion delete <agent>")
+  ), "Strict 3-step teardown must follow inbox read -> scion look --full --plain -> scion delete"
+
+  # Verify in-context loop, resolve, provenance, and degraded diversity
+  _assert_tokens(
+      content,
+      (
+          "egm-review-loop",
+          "egm-resolve",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+          "completed (fallback)",
+      ),
+      "review lead resolution and provenance tokens",
+  )
+
+
+def test_review_lead_secondary_routing(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-review/agents.md routes secondary skills, enforces prohibitions, and preserves human/store boundaries."""
+  path = repo_root / "adapters/scion/templates/egm-review/agents.md"
+  assert path.is_file(), f"{path} must exist and be a regular file"
+  content = path.read_text(encoding="utf-8")
+  assert not content.startswith("---"), f"{path} must not contain YAML frontmatter"
+
+  # Verify secondary operations and standalone skill routing via direct file reads
+  _assert_tokens(
+      content,
+      (
+          "`egm`",
+          "`egm-bootstrap`",
+          "`egm-drift-report`",
+          "`egm-lite`",
+          "`egm-resolve`",
+          "`egm-review-loop`",
+          "`egm-review`",
+          "<skills_root>/<skill>/SKILL.md",
+          "small",
+          "smoke probe",
+          "egm-scion-runtime",
+      ),
+      "review lead secondary routing and probe tokens",
+  )
+
+  # Verify contextual container/worker prohibitions
+  assert re.search(
+      r"(?:ban|never\s+spawn)[^\n]*`?egm-synthesizer`?[^\n]*`?egm-bootstrap-orchestrator`?",
+      content,
+      re.IGNORECASE,
+  ), "agents.md must explicitly prohibit nested egm-synthesizer and egm-bootstrap-orchestrator containers"
+  assert re.search(
+      r"(?:ban|never|non-existent)[^\n]*--type goldfish-explorer",
+      content,
+      re.IGNORECASE,
+  ), "agents.md must explicitly prohibit non-existent --type goldfish-explorer worker spawns"
+
+  # Verify bootstrap and lite guardrails with contextual tokens
+  _assert_tokens(
+      content,
+      (
+          "BFS discovery",
+          "recursive `find`",
+          "ls -R",
+          "> 15",
+          "mktemp -d",
+          "egm_lite_alternatives.md",
+          "egm_lite_checklist.md",
+          "[✅ LGTM]",
+          "[P0]",
+          "[P3]",
+          "no-code-diff",
+      ),
+      "review lead bootstrap and lite guardrail tokens",
+  )
+  assert re.search(
+      r"(?:no|zero|drop)\s+`?\(Recommended\)`?\s+(?:option\s+)?prefix",
+      content,
+      re.IGNORECASE,
+  ), "agents.md must explicitly ban (Recommended) option prefixes"
+
+  # Verify brainstorm, draft, in-chat and OpenSpec Missing-CLI Matrix
+  _assert_tokens(
+      content,
+      (
+          "egm-brainstorm",
+          "egm-draft",
+          "egm-in-chat",
+          "openspec/changes/<slug>/",
+          "npm install -g @fission-ai/openspec@^1.2.0",
+          "abort",
+          "DegradedSemanticOnly",
+          "file-only parity/header/sibling checks",
+          "CLI validation skipped",
+      ),
+      "review lead openspec degraded and routing guidance tokens",
+  )
+  assert re.search(
+      r"standalone\s+`?egm-resolve`?[^\n]*halt",
+      content,
+      re.IGNORECASE,
+  ), "agents.md must require halting on standalone egm-resolve when openspec CLI is absent"
+
+  # Verify human surface & store isolation boundaries
+  _assert_tokens(
+      content,
+      (
+          "sciontool status ask_user",
+          "scion message",
+          "<= 2000",
+          "single writer",
+          "outside `openspec/`",
+          "outside git working trees",
+          "ephemeral container temp directories",
+      ),
+      "review lead human surface and store boundary tokens",
+  )
+
+
