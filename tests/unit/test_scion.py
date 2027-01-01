@@ -87,7 +87,7 @@ def test_goldfish_worker_schemas(repo_root: Path) -> None:
   for worker, canonical_rel in EXPECTED_GOLDFISH_WORKERS.items():
     worker_dir = templates_root / worker
     assert worker_dir.is_dir(), f"Missing worker template directory: {worker_dir}"
-    contents = sorted([p.name for p in worker_dir.iterdir() if p.is_file() or p.is_dir()])
+    contents = sorted(p.name for p in worker_dir.iterdir())
     assert contents == ["agents.md", "scion-agent.yaml"], f"Worker {worker} must contain exactly scion-agent.yaml and agents.md"
 
     yaml_path = worker_dir / "scion-agent.yaml"
@@ -157,20 +157,21 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
   assert templates_root.is_dir()
 
   for orch in EXCLUDED_ORCHESTRATOR_TEMPLATES:
-    assert not (templates_root / orch).exists(), f"Orchestrator template must not exist yet: {orch}"
+    orch_path = templates_root / orch
+    assert not orch_path.exists() and not orch_path.is_symlink(), (
+        f"Orchestrator template must not exist yet: {orch}"
+    )
 
   actual_template_dirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
   assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS)
 
-  loose_files = [p for p in templates_root.iterdir() if p.is_file()]
+  loose_files = [p for p in templates_root.iterdir() if not p.is_dir()]
   assert not loose_files, f"Found loose files directly under templates: {loose_files}"
 
-  for worker in EXPECTED_GOLDFISH_WORKERS:
-    worker_dir = templates_root / worker
-    for p in worker_dir.rglob("*"):
-      assert not p.is_symlink(), f"Symlink forbidden under template: {p}"
-      if p.is_file():
-        assert p.stat().st_size <= MAX_FILE_BYTES
+  for p in templates_root.rglob("*"):
+    assert not p.is_symlink(), f"Symlink forbidden under templates: {p}"
+    if p.is_file():
+      assert p.stat().st_size <= MAX_FILE_BYTES
 
   for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
     if skill_dir.is_dir():
@@ -178,12 +179,15 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
 
   for worker in EXPECTED_GOLDFISH_WORKERS:
     yaml_path = templates_root / worker / "scion-agent.yaml"
-    if yaml_path.is_file():
-      cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
-      if isinstance(cfg, dict):
-        assert set(cfg.keys()).isdisjoint(
-            DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
-        )
+    assert yaml_path.is_file(), f"Missing {yaml_path}"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    assert isinstance(cfg, dict), f"Expected YAML mapping in {yaml_path}"
+    assert set(cfg.keys()).isdisjoint(
+        DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
+    )
+
+
+def test_runtime_contract_sections(repo_root: Path) -> None:
   """Verifies SKILL.md frontmatter, size limits, §0-§5 sections, and tokens."""
   skill_path = _runtime_skill_path(repo_root)
   assert skill_path.is_file() and not skill_path.is_symlink()
