@@ -1316,14 +1316,17 @@ def test_brainstorm_lead_workflow_and_handoff(repo_root: Path) -> None:
   assert "/tmp" not in raw, "agents.md must not contain literal /tmp"
 
   # Zero broken relative markdown links outside backticks
-  # Find all markdown links [text](path)
-  links = re.findall(r"\[([^\]]+)\]\(([^)]+)\)", raw)
-  for text, link_target in links:
-    # If link target is not absolute url or anchor
-    if not link_target.startswith(("http://", "https://", "#", "mailto:")):
-      # Check if file exists relative to agents.md or repo root
-      # Actually instructions state: put all paths in backticks so test_link_integrity.py stays green, or check validity
-      pass
+  clean_raw = re.sub(r"```[\s\S]*?```", "", raw)
+  clean_raw = re.sub(r"`[^`]*`", "", clean_raw)
+  for match in re.finditer(r"\[([^\]]+)\]\(([^\)]+)\)", clean_raw):
+    target = match.group(2).strip()
+    assert target.startswith(("http://", "https://", "#")), (
+        f"Unexpected relative markdown link in agents.md: {target!r}"
+    )
+
+  assert "Critical Link & Boundary Hygiene" not in raw
+  assert "test_link_integrity.py" not in raw
+  assert "ZERO literal temp path strings" not in raw
 
   _assert_tokens(
       raw,
@@ -1336,13 +1339,7 @@ def test_brainstorm_lead_workflow_and_handoff(repo_root: Path) -> None:
           "<skills_root>/egm-scion-runtime/resources/",
           "Readiness Checkpoint",
           "Review with Goldfishes",
-          "egm-zoom-out",
-          "egm-comprehension",
-          "egm-design",
-          "egm-implementation-readiness",
-          "egm-codebase-details",
-          "egm-structural",
-          "egm-inventive-catalyst",
+          *EXPECTED_BRAINSTORM_WORKERS,
           "egm-style",
           "egm-synthesizer",
           "egm-bootstrap-orchestrator",

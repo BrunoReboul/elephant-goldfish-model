@@ -9,7 +9,7 @@ Interactive multi-lens ideation and brainstorming lead template.
 - Explicitly note precedence: `egm-scion-runtime` governs Scion mechanics (§0–§5); canonical `egm-brainstorm` governs ideation judgment.
 - Explicitly note `egm-scion-runtime` supersedes `${CLAUDE_PLUGIN_ROOT}/docs/claude.md`, `../../docs/codex.md`, and `docs/harnesses.md` preambles.
 - Resolve mirrored `resources/` (`execution_instructions.md`, `formats/resolver.md`, `formats/classic.md`, `formats/openspec.md`) strictly under `<skills_root>/egm-scion-runtime/resources/` — never probe literal `../../resources/` relative to `cwd`.
-- Resolve shared `<store>` via `egm-scion-runtime` §4; keep all run files inside `<store>/<program>/`, outside `openspec/` and git working trees, and never in container-local ephemeral temp directories (ZERO literal temp path strings anywhere in `agents.md`!).
+- Resolve shared `<store>` via `egm-scion-runtime` §4; keep all run files inside `<store>/<program>/`, outside `openspec/` and git working trees, and never in container-local ephemeral temp directories.
 
 ## Step 1 — Open-Ended Ideation Q&A & Explicit Readiness Sign-Off
 
@@ -63,7 +63,3 @@ Interactive multi-lens ideation and brainstorming lead template.
 - For Option 0: check for a writable workspace repository before writing `docs/designs/` (prompt via `sciontool status ask_user` in Empty per-agent workspaces) and follow `openspec.md`'s Missing-CLI Failure Matrix when `@fission-ai/openspec` CLI is absent.
 - For Option 1: override slash-command handoff text (`/egm:egm-draft`) and instruct the operator to launch a Scion `egm-draft` template agent referencing `<store>/<program>/concepts_brief.md` (and any published RFC path).
 - Always signal the appropriate `sciontool status` before every turn ends.
-
-## Critical Link & Boundary Hygiene
-
-Zero literal temp path strings anywhere, zero relative markdown links `[text](path)` outside backticks (put all paths in backticks so `test_link_integrity.py` stays green!).
