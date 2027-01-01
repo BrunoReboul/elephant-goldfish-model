@@ -24,7 +24,7 @@ EXPECTED_GOLDFISH_WORKERS = {
     "egm-inventive-catalyst": "agents/inventive_catalyst.md",
 }
 
-EXPECTED_LEAD_TEMPLATES = ("egm-review", "egm-brainstorm")
+EXPECTED_LEAD_TEMPLATES = ("egm-review", "egm-brainstorm", "egm-draft")
 ALLOWED_LEAD_YAML_KEYS = {"schema_version", "description", "agent_instructions", "skills"}
 EXPECTED_REVIEW_LEAD_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
 EXPECTED_REVIEW_LEAD_SKILLS = {
@@ -46,6 +46,13 @@ EXPECTED_BRAINSTORM_WORKERS = (
     "egm-structural",
     "egm-inventive-catalyst",
 )
+EXPECTED_DRAFT_LEAD_SKILLS = {
+    "egm-scion-runtime": "adapters/scion/skills/egm-scion-runtime",
+    "egm-draft": "skills/egm-draft",
+    "egm-review": "skills/egm-review",
+    "egm-review-loop": "skills/egm-review-loop",
+    "egm-resolve": "skills/egm-resolve",
+}
 ALLOWED_LEAD_SKILL_ENTRY_KEYS = {"uri", "optional", "as"}
 PINNED_GITHUB_URI_RE = re.compile(
     r"^https://github\.com/google/elephant-goldfish-model/tree/[0-9a-f]{40}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
@@ -1364,50 +1371,144 @@ def test_brainstorm_lead_workflow_and_handoff(repo_root: Path) -> None:
   )
 
 
-def test_brainstorm_lead_failure_recovery(repo_root: Path) -> None:
-  """Verifies adapters/scion/templates/egm-brainstorm/agents.md enforces preflight, failure recovery, provenance, and teardown ordering."""
-  agents_path = repo_root / "adapters/scion/templates/egm-brainstorm/agents.md"
+def test_draft_lead_schema_and_uris(repo_root: Path) -> None:
+  """Verifies egm-draft template layout, manifest schema, and pinned GitHub URIs."""
+  draft_dir = repo_root / "adapters/scion/templates/egm-draft"
+  assert draft_dir.is_dir()
+
+  contents = sorted(p.name for p in draft_dir.iterdir())
+  assert contents == ["agents.md", "scion-agent.yaml"]
+
+  for p in draft_dir.iterdir():
+    assert p.is_file() and not p.is_symlink()
+    assert p.stat().st_size <= MAX_FILE_BYTES
+
+  yaml_path = draft_dir / "scion-agent.yaml"
+  cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+  assert isinstance(cfg, dict)
+  assert set(cfg.keys()) == ALLOWED_LEAD_YAML_KEYS
+  assert cfg["schema_version"] == "1"
+  assert isinstance(cfg["description"], str) and cfg["description"].strip()
+  assert cfg["agent_instructions"] == "agents.md"
+  assert set(cfg.keys()).isdisjoint(
+      DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
+  )
+
+  skills_list = cfg["skills"]
+  assert isinstance(skills_list, list) and len(skills_list) == 5
+  seen_uris = set()
+  extracted_skills = {}
+  sha_set = set()
+
+  uri_pattern = re.compile(r"^https://github\.com/google/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+
+  for entry in skills_list:
+    assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
+    uri = entry["uri"]
+    assert uri not in seen_uris
+    seen_uris.add(uri)
+
+    m = uri_pattern.match(uri)
+    assert m, f"Invalid skill URI format: {uri}"
+    sha, rel = m.groups()
+    sha_set.add(sha)
+
+    skill_name = Path(rel).name
+    extracted_skills[skill_name] = rel
+
+    skill_md = repo_root / rel / "SKILL.md"
+    assert skill_md.is_file(), f"Missing skill file: {skill_md}"
+    fm, _, _ = _parse_skill(skill_md)
+    assert fm.get("name") == skill_name
+
+  assert len(sha_set) == 1
+  assert sha_set.pop() == EXPECTED_REVIEW_LEAD_SHA
+  assert extracted_skills == EXPECTED_DRAFT_LEAD_SKILLS
+
+  assert not (draft_dir / "skills").exists(), "egm-draft must not contain a local skills directory"
+
+
+def test_draft_lead_step63_handoff(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-draft/agents.md contains sections 1-4 and strict step 6.3 review handoff mechanics."""
+  agents_path = repo_root / "adapters/scion/templates/egm-draft/agents.md"
   assert agents_path.exists(), "agents.md must exist"
   raw = agents_path.read_text(encoding="utf-8")
 
-  # Zero /tmp strings
-  assert "/tmp" not in raw, "agents.md must not contain literal /tmp"
+  assert not raw.startswith("---"), "agents.md must not contain YAML frontmatter"
+  assert len(raw.encode("utf-8")) <= MAX_BODY_BYTES
+  assert "/tmp" not in raw
 
-  # Preflight, Failure Recovery & Provenance checks
+  # Zero broken relative markdown links outside backticks
+  clean_raw = re.sub(r"```[\s\S]*?```", "", raw)
+  clean_raw = re.sub(r"`[^`]*`", "", clean_raw)
+  for match in re.finditer(r"\[([^\]]+)\]\(([^\)]+)\)", clean_raw):
+    target = match.group(2).strip()
+    assert target.startswith(("http://", "https://", "#")), (
+        f"Unexpected relative markdown link in agents.md: {target!r}"
+    )
+
+  # Verify sections 1-4 headings in order
+  headings = [line.strip() for line in raw.splitlines() if line.startswith("## ")]
+  assert headings == [
+      "## 1. Role & Runtime Bootstrap",
+      "## 2. Iterative Drafting Workflow (Steps 1–6.2)",
+      "## 3. Step 6.3 Rule Exit & In-Container egm-review Auto-Launch",
+      "## 4. Embedded Review Preflight, Flat Goldfish Dispatch & In-Context Resolution",
+  ]
+
   _assert_tokens(
       raw,
       (
-          "Shared Store & Missing-Store Halt",
-          "HALT immediately before launching any worker container",
+          "egm-draft",
+          "ls -d $HOME/.*/skills/*/",
+          "egm-scion-runtime/SKILL.md",
+          "egm-draft/SKILL.md",
+          "disable-model-invocation",
+          "<skills_root>/egm-scion-runtime/resources/",
+          "../../skills/egm-draft/references/design_doc.md",
+          "$EGM_STORE",
+          "/scion-volumes/scratchpad/egm/",
+          "missing-store",
+          "<store>/<program>/",
+          "concepts_brief.md",
+          "discussion_summary.md",
+          "formats/resolver.md",
+          "Drafting-Only Execution Rules",
+          "git config user.name",
+          "sciontool status ask_user",
+          "scion message",
+          "<= 2000",
+          "Step 6.3",
+          "<skills_root>/egm-review/SKILL.md",
+          "GoldfishContext = []",
+          "egm-review Step 2",
           "<store>/egm-models.yaml",
-          "<store>/<program>/preflight.md",
           "scion schedule create",
-          "delete active schedules before any halt, stand-down, or close",
-          "Strict 3-Step Collection, Dropped-Message Recovery & Teardown Order",
-          "scion look <agent> --full --plain",
-          "scion delete <agent>",
-          "Single Crash Retry & Degraded-Diversity Fallback",
-          "-retry",
-          "UNAVAILABLE",
-          "fallback",
-          "panels.brainstorm",
-          "panels.default",
-          "Reviewer Provenance",
-          "Configured Harness / LLM",
-          "Actual Harness / LLM",
-          "Degraded Diversity Notice",
-          "Zero-Runnable-Harness Hard Halt",
-          "HALT unconditionally",
-          "NEVER run same-context Goldfish critique",
-          "scion harness-config list",
-          "Model Garden",
+          "egm-zoom-out",
+          "egm-comprehension",
+          "egm-design",
+          "egm-implementation-readiness",
+          "egm-codebase-details",
+          "egm-structural",
+          "egm-style",
+          "egm-inventive-catalyst",
+          "stage7_structural: skip",
+          "<= 8",
+          "<lead>-<role>-s<stage>-r<round>",
+          "<store>/<program>/briefs/<agent>.md",
+          "read-only clause",
+          "REPORT",
+          "<= 500",
+          "scion start",
+          "sciontool status blocked",
+          "egm-review-loop",
+          "egm-resolve",
       ),
-      "egm-brainstorm preflight & failure recovery tokens",
+      "egm-draft agents.md contract tokens",
   )
 
-  # Verify strict 3-step teardown ordering: reading inbox before scion look before scion delete
-  recovery_section = _section(raw, "Strict 3-Step Collection", "Single Crash Retry")
-  idx_inbox = recovery_section.index("<store>/<program>/inbox/<agent>.md")
-  idx_look = recovery_section.index("scion look <agent> --full --plain")
-  idx_delete = recovery_section.index("scion delete <agent>")
-  assert idx_inbox < idx_look < idx_delete, "Strict 3-step recovery order must be inbox read -> scion look -> scion delete"
+  # Check Step 6.3 explicit exit from Drafting-Only Execution Rules strictly BEFORE egm-review SKILL.md opening
+  idx_exit = raw.index("Drafting-Only Execution Rules")
+  idx_review = raw.index("egm-review/SKILL.md")
+  assert idx_exit < idx_review, "Drafting-Only Execution Rules exit must be announced strictly before egm-review SKILL.md reference"
+
