@@ -33,6 +33,8 @@ SLICE_GOLDFISH_WORKERS = {
     "egm-comprehension": "agents/comprehension.md",
     "egm-design": "agents/design_critic.md",
     "egm-implementation-readiness": "agents/implementation_readiness.md",
+    "egm-codebase-details": "agents/codebase_details.md",
+    "egm-structural": "agents/structural.md",
 }
 
 
