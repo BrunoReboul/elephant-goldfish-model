@@ -2270,6 +2270,24 @@ def test_ci_runs_scion_check(repo_root: Path) -> None:
   assert elapsed < 10.0
 
 
+def _check_symlink_rejection(
+    case: Path, agents_path: Path, target_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  agents_path.unlink()
+  try:
+    agents_path.symlink_to(target_file)
+  except OSError:
+    agents_path.write_text("symlink fallback placeholder", encoding="utf-8")
+    with monkeypatch.context() as mp:
+      orig = Path.is_symlink
+      mp.setattr(Path, "is_symlink", lambda self: self == agents_path or orig(self))
+      with pytest.raises(ValueError, match="Symlink"):
+        _validate_scion_templates_schema(case)
+  else:
+    with pytest.raises(ValueError, match="Symlink"):
+      _validate_scion_templates_schema(case)
+
+
 def _validate_scion_templates_schema(root: Path) -> None:
   """Validates scion templates, schema keys, forbidden items, and structural constraints."""
   templates_root = root / "adapters/scion/templates"
@@ -2459,20 +2477,19 @@ def test_schema_and_forbidden_keys(repo_root: Path, tmp_path: Path, monkeypatch:
   with pytest.raises(ValueError, match="system-prompt.md"):
     _validate_scion_templates_schema(case)
 
-  # - Symlink inside templates/egm-style/agents.md
+  # - Symlink inside templates/egm-style/agents.md (real symlink or OSError fallback)
   case = make_case("neg_symlink")
   agents_path = case / "adapters/scion/templates/egm-style/agents.md"
-  agents_path.unlink()
   target_file = case / "adapters/scion/templates/egm-style/scion-agent.yaml"
-  try:
-    agents_path.symlink_to(target_file)
-  except OSError:
-    pass
+  _check_symlink_rejection(case, agents_path, target_file, monkeypatch)
+
+  # - Symlink inside templates/egm-style/agents.md with forced OSError on symlink_to (Windows unprivileged fallback)
+  case_oserror = make_case("neg_symlink_oserror")
+  agents_path_os = case_oserror / "adapters/scion/templates/egm-style/agents.md"
+  target_file_os = case_oserror / "adapters/scion/templates/egm-style/scion-agent.yaml"
   with monkeypatch.context() as mp:
-    orig = Path.is_symlink
-    mp.setattr(Path, "is_symlink", lambda self: self == agents_path or orig(self))
-    with pytest.raises(ValueError, match="Symlink"):
-      _validate_scion_templates_schema(case)
+    mp.setattr(Path, "symlink_to", lambda self, target: (_ for _ in ()).throw(OSError("privilege not held")))
+    _check_symlink_rejection(case_oserror, agents_path_os, target_file_os, monkeypatch)
 
   # - Oversize file (> MAX_FILE_BYTES) at templates/egm-style/agents.md
   case = make_case("neg_oversize")
@@ -2525,9 +2542,9 @@ def _validate_scion_boundaries_and_sha_pins(
       content = agents_path.read_text(encoding="utf-8")
       rel = agents_path.relative_to(root).as_posix()
       if lead in lead_templates:
-        if "<= 500" not in content and "500" not in content:
+        if "<= 500" not in content:
           raise ValueError(f"Missing <= 500 pointer cap clause in {rel}")
-        if "<= 2000" not in content and "2000" not in content:
+        if "<= 2000" not in content:
           raise ValueError(f"Missing <= 2000 human-gate cap clause in {rel}")
       if "openspec/" not in content:
         raise ValueError(f"Missing 'openspec/' isolation clause in {rel}")
@@ -2741,20 +2758,22 @@ def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
 
   # 10. Hermetic local git init git_ancestry
   git_repo = make_case("git_ancestry")
-  subprocess.run(["git", "-C", str(git_repo), "init", "-b", "main"], capture_output=True, check=True)
-  subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "Test"], capture_output=True, check=True)
-  subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "test@example.com"], capture_output=True, check=True)
-  subprocess.run(["git", "-C", str(git_repo), "add", "."], capture_output=True, check=True)
+  subprocess.run(["git", "-C", str(git_repo), "init", "-b", "main"], capture_output=True, check=True, timeout=10)
+  subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "Test"], capture_output=True, check=True, timeout=10)
+  subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "test@example.com"], capture_output=True, check=True, timeout=10)
+  subprocess.run(["git", "-C", str(git_repo), "add", "."], capture_output=True, check=True, timeout=10)
   subprocess.run(
       ["git", "-C", str(git_repo), "-c", "commit.gpgsign=false", "commit", "-m", "initial"],
       capture_output=True,
       check=True,
+      timeout=10,
   )
   main_res = subprocess.run(
       ["git", "-C", str(git_repo), "rev-parse", "HEAD"],
       capture_output=True,
       text=True,
       check=True,
+      timeout=10,
   )
   main_sha = main_res.stdout.strip()
 
@@ -2772,19 +2791,21 @@ def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
   _validate_scion_boundaries_and_sha_pins(git_repo, check_git_ancestry=True, base_ref="main")
 
   # Create branch feat/unmerged, add commit
-  subprocess.run(["git", "-C", str(git_repo), "checkout", "-b", "feat/unmerged"], capture_output=True, check=True)
+  subprocess.run(["git", "-C", str(git_repo), "checkout", "-b", "feat/unmerged"], capture_output=True, check=True, timeout=10)
   (git_repo / "dummy.txt").write_text("dummy", encoding="utf-8")
-  subprocess.run(["git", "-C", str(git_repo), "add", "dummy.txt"], capture_output=True, check=True)
+  subprocess.run(["git", "-C", str(git_repo), "add", "dummy.txt"], capture_output=True, check=True, timeout=10)
   subprocess.run(
       ["git", "-C", str(git_repo), "-c", "commit.gpgsign=false", "commit", "-m", "unmerged commit"],
       capture_output=True,
       check=True,
+      timeout=10,
   )
   unmerged_res = subprocess.run(
       ["git", "-C", str(git_repo), "rev-parse", "HEAD"],
       capture_output=True,
       text=True,
       check=True,
+      timeout=10,
   )
   unmerged_sha = unmerged_res.stdout.strip()
 
