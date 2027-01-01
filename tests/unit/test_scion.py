@@ -28,14 +28,6 @@ IGNORED_WORKER_ENV_KEYS = {"image", "resources", "volumes", "kubernetes", "hub",
 DISALLOWED_MODEL_PIN_KEYS = {"model", "default_harness_config"}
 EXCLUDED_ORCHESTRATOR_TEMPLATES = ("egm-synthesizer", "egm-bootstrap-orchestrator")
 DISALLOWED_CLI_SNIPPETS = ("scion start", "scion message", "sciontool status", "scion look", "scion delete")
-SLICE_GOLDFISH_WORKERS = {
-    "egm-zoom-out": "agents/zoom_out.md",
-    "egm-comprehension": "agents/comprehension.md",
-    "egm-design": "agents/design_critic.md",
-    "egm-implementation-readiness": "agents/implementation_readiness.md",
-    "egm-codebase-details": "agents/codebase_details.md",
-    "egm-structural": "agents/structural.md",
-}
 
 
 def _parse_canonical_agent(path: Path) -> tuple[dict, str]:
@@ -90,9 +82,9 @@ def _section(text: str, start_heading: str, end_heading: str) -> str:
 
 
 def test_goldfish_worker_schemas(repo_root: Path) -> None:
-  """Verifies egm-zoom-out and egm-comprehension worker scion-agent.yaml contracts."""
+  """Verifies all 8 Goldfish worker scion-agent.yaml contracts."""
   templates_root = repo_root / "adapters/scion/templates"
-  for worker, canonical_rel in SLICE_GOLDFISH_WORKERS.items():
+  for worker, canonical_rel in EXPECTED_GOLDFISH_WORKERS.items():
     worker_dir = templates_root / worker
     assert worker_dir.is_dir(), f"Missing worker template directory: {worker_dir}"
     contents = sorted([p.name for p in worker_dir.iterdir() if p.is_file() or p.is_dir()])
@@ -119,9 +111,9 @@ def test_goldfish_worker_schemas(repo_root: Path) -> None:
 
 
 def test_goldfish_worker_verbatim_wrapping(repo_root: Path) -> None:
-  """Verifies egm-zoom-out and egm-comprehension agents.md wrapper and verbatim body."""
+  """Verifies all 8 Goldfish workers agents.md wrapper and verbatim body."""
   templates_root = repo_root / "adapters/scion/templates"
-  for worker, canonical_rel in SLICE_GOLDFISH_WORKERS.items():
+  for worker, canonical_rel in EXPECTED_GOLDFISH_WORKERS.items():
     worker_dir = templates_root / worker
     agents_path = worker_dir / "agents.md"
     assert agents_path.is_file() and not agents_path.is_symlink()
@@ -167,11 +159,13 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
   for orch in EXCLUDED_ORCHESTRATOR_TEMPLATES:
     assert not (templates_root / orch).exists(), f"Orchestrator template must not exist yet: {orch}"
 
-  for item in templates_root.iterdir():
-    if item.is_dir():
-      assert item.name in SLICE_GOLDFISH_WORKERS, f"Unexpected template directory: {item.name}"
+  actual_template_dirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
+  assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS)
 
-  for worker in SLICE_GOLDFISH_WORKERS:
+  loose_files = [p for p in templates_root.iterdir() if p.is_file()]
+  assert not loose_files, f"Found loose files directly under templates: {loose_files}"
+
+  for worker in EXPECTED_GOLDFISH_WORKERS:
     worker_dir = templates_root / worker
     for p in worker_dir.rglob("*"):
       assert not p.is_symlink(), f"Symlink forbidden under template: {p}"
@@ -182,7 +176,7 @@ def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
     if skill_dir.is_dir():
       assert not (skill_dir / "SKILL.md").exists() or skill_dir.name == "egm-scion-runtime"
 
-  for worker in SLICE_GOLDFISH_WORKERS:
+  for worker in EXPECTED_GOLDFISH_WORKERS:
     yaml_path = templates_root / worker / "scion-agent.yaml"
     if yaml_path.is_file():
       cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
