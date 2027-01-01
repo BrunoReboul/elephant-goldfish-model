@@ -1561,9 +1561,31 @@ def test_draft_lead_step63_handoff(repo_root: Path) -> None:
   )
 
   # Check Step 6.3 explicit exit from Drafting-Only Execution Rules strictly BEFORE egm-review SKILL.md opening
-  idx_exit = raw.index("Drafting-Only Execution Rules")
-  idx_review = raw.index("egm-review/SKILL.md")
-  assert idx_exit < idx_review, "Drafting-Only Execution Rules exit must be announced strictly before egm-review SKILL.md reference"
+  section_3 = _section(
+      raw,
+      "## 3. Step 6.3 Rule Exit & In-Container egm-review Auto-Launch",
+      "## 4. Embedded Review Preflight, Flat Goldfish Dispatch & In-Context Resolution",
+  )
+  idx_exit = section_3.index("exiting `Drafting-Only Execution Rules`")
+  idx_review = section_3.index("egm-review/SKILL.md")
+  assert idx_exit < idx_review, (
+      "Section 3 must announce exiting Drafting-Only Execution Rules strictly before opening egm-review/SKILL.md"
+  )
+  assert re.search(
+      r"never\s+spawn[^\n]*nested[^\n]*`?egm-review`?",
+      section_3,
+      re.IGNORECASE,
+  ), "Section 3 must explicitly prohibit spawning nested egm-review containers"
+  assert re.search(
+      r"never\s+spawn[^\n]*nested[^\n]*`?egm-synthesizer`?[^\n]*`?egm-bootstrap-orchestrator`?",
+      section_3,
+      re.IGNORECASE,
+  ), "Section 3 must explicitly prohibit nested egm-synthesizer and egm-bootstrap-orchestrator containers"
+  assert re.search(
+      r"(?:no|zero|drop)\s+`?\(Recommended\)`?\s+(?:option\s+)?prefix",
+      section_3,
+      re.IGNORECASE,
+  ), "Section 3 must explicitly ban (Recommended) option prefixes"
 
 
 def test_draft_lead_recovery_and_churn(repo_root: Path) -> None:
@@ -1598,6 +1620,41 @@ def test_draft_lead_recovery_and_churn(repo_root: Path) -> None:
   ]
   actual_headings = [line.strip() for line in content.splitlines() if line.startswith("## ")]
   assert actual_headings == expected_headings
+
+  section_1 = _section(
+      content,
+      "## 1. Role & Runtime Bootstrap",
+      "## 2. Iterative Drafting Workflow (Steps 1–6.2)",
+  )
+  assert "/scion-volumes/<name>/egm/" in section_1
+  assert (
+      section_1.index("$EGM_STORE")
+      < section_1.index("/scion-volumes/scratchpad/egm/")
+      < section_1.index("/scion-volumes/<name>/egm/")
+      < section_1.index("missing-store")
+  ), "Shared-store resolution precedence must follow $EGM_STORE -> scratchpad -> single mount -> missing-store"
+
+  section_4 = _section(
+      content,
+      "## 4. Embedded Review Preflight, Flat Goldfish Dispatch & In-Context Resolution",
+      "## 5. Worker Failure Recovery, Provenance Disclosure & Review-Loop Churn Escalation",
+  )
+  _assert_tokens(
+      section_4,
+      (
+          "<store>/egm-models.yaml",
+          "inherit",
+          "schema_version",
+          "dangling",
+          "circular",
+          "immediate hard halt",
+          "(harness_config, model)",
+          "<lead>-preflight-<target>",
+          "<store>/<program>/preflight.md",
+          "scion delete <probe>",
+      ),
+      "egm-draft Section 4 models and preflight tokens",
+  )
 
   section_5 = _section(
       content,
@@ -1678,9 +1735,15 @@ def test_draft_lead_recovery_and_churn(repo_root: Path) -> None:
           "outside",
           "openspec/",
           "scion schedule create",
+          "delete active schedules",
           "sciontool status",
           "(Recommended)",
       ),
       "egm-draft Section 6 store boundaries and turn signaling tokens",
   )
+  assert re.search(
+      r"(?:no|zero|drop)\s+`?\(Recommended\)`?\s+(?:option\s+)?prefix",
+      section_6,
+      re.IGNORECASE,
+  ), "Section 6 must explicitly ban (Recommended) option prefixes"
 
