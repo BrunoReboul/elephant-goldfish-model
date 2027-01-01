@@ -208,7 +208,7 @@ def test_review_lead_schema_and_uris(repo_root: Path) -> None:
   review_dir = repo_root / "adapters/scion/templates/egm-review"
   assert review_dir.is_dir(), f"Missing review lead template directory: {review_dir}"
   contents = sorted(p.name for p in review_dir.iterdir())
-  assert contents == ["agents.md", "scion-agent.yaml"], f"egm-review must contain exactly agents.md and scion-agent.yaml"
+  assert contents == ["agents.md", "scion-agent.yaml"], "egm-review must contain exactly agents.md and scion-agent.yaml"
 
   for p in review_dir.iterdir():
     assert p.is_file() and not p.is_symlink()
