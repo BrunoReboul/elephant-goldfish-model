@@ -1899,3 +1899,54 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path) -> None:
   )
   assert res_ok.returncode == 0
 
+
+def test_ci_runs_scion_check(repo_root: Path) -> None:
+  """Asserts that .gitattributes and tests.yml enforce Scion template checks."""
+  gitattributes = repo_root / ".gitattributes"
+  assert gitattributes.is_file()
+  content = gitattributes.read_text(encoding="utf-8")
+  assert "adapters/scion/** text eol=lf" in content
+  assert "resources/** text eol=lf" in content
+
+  tests_yml = repo_root / ".github/workflows/tests.yml"
+  assert tests_yml.is_file()
+  wf = yaml.safe_load(tests_yml.read_text(encoding="utf-8"))
+  os_matrix = wf["jobs"]["unit"]["strategy"]["matrix"]["os"]
+  assert "ubuntu-24.04" in os_matrix
+  assert "windows-2025" in os_matrix
+
+  steps = wf["jobs"]["unit"]["steps"]
+  pip_idx = None
+  pytest_idx = None
+  check_idx = None
+  for idx, step in enumerate(steps):
+    run_val = step.get("run", "")
+    if "requirements/ci-test.txt" in run_val:
+      pip_idx = idx
+    if "pytest tests/unit" in run_val:
+      pytest_idx = idx
+    if "sync_scion_templates.py --check" in run_val:
+      check_idx = idx
+      assert step.get("shell") == "bash"
+
+  assert pip_idx is not None
+  assert pytest_idx is not None
+  assert check_idx is not None
+  assert pip_idx < check_idx < pytest_idx
+
+  import subprocess
+  import sys
+  import time
+  start = time.time()
+  res = subprocess.run(
+      [sys.executable, str(repo_root / "scripts/sync_scion_templates.py"), "--check"],
+      cwd=repo_root,
+      capture_output=True,
+      text=True,
+      timeout=10,
+  )
+  elapsed = time.time() - start
+  assert res.returncode == 0
+  assert elapsed < 10.0
+
+

@@ -1,1 +1,4 @@
 *.sh text eol=lf
+adapters/scion/** text eol=lf
+resources/** text eol=lf
+
