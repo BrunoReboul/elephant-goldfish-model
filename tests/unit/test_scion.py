@@ -24,7 +24,7 @@ EXPECTED_GOLDFISH_WORKERS = {
     "egm-inventive-catalyst": "agents/inventive_catalyst.md",
 }
 
-EXPECTED_LEAD_TEMPLATES = ("egm-review",)
+EXPECTED_LEAD_TEMPLATES = ("egm-review", "egm-brainstorm")
 ALLOWED_LEAD_YAML_KEYS = {"schema_version", "description", "agent_instructions", "skills"}
 EXPECTED_REVIEW_LEAD_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
 EXPECTED_REVIEW_LEAD_SKILLS = {
@@ -37,6 +37,19 @@ EXPECTED_REVIEW_LEAD_SKILLS = {
     "egm-drift-report": "skills/egm-drift-report",
     "egm-lite": "skills/egm-lite",
 }
+EXPECTED_BRAINSTORM_WORKERS = (
+    "egm-zoom-out",
+    "egm-comprehension",
+    "egm-design",
+    "egm-implementation-readiness",
+    "egm-codebase-details",
+    "egm-structural",
+    "egm-inventive-catalyst",
+)
+ALLOWED_LEAD_SKILL_ENTRY_KEYS = {"uri", "optional", "as"}
+PINNED_GITHUB_URI_RE = re.compile(
+    r"^https://github\.com/google/elephant-goldfish-model/tree/[0-9a-f]{40}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
+)
 
 ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
 FORBIDDEN_WORKER_YAML_KEYS = {"harness", "harness_config", "explicit_workspace", "config_dir"}
@@ -259,6 +272,51 @@ def test_review_lead_schema_and_uris(repo_root: Path) -> None:
   for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
     if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
       pytest.fail(f"Forked canonical skill found under adapters/scion/skills/: {skill_dir.name}")
+
+
+def test_brainstorm_lead_schema_and_uri(repo_root: Path) -> None:
+  """Verifies egm-brainstorm template layout, manifest schema, and pinned GitHub URIs."""
+  brainstorm_dir = repo_root / "adapters/scion/templates/egm-brainstorm"
+  assert brainstorm_dir.is_dir()
+
+  contents = sorted(p.name for p in brainstorm_dir.iterdir())
+  assert contents == ["agents.md", "scion-agent.yaml"]
+
+  for p in brainstorm_dir.iterdir():
+    assert p.is_file() and not p.is_symlink()
+    assert p.stat().st_size <= MAX_FILE_BYTES
+
+  yaml_path = brainstorm_dir / "scion-agent.yaml"
+  cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+  assert isinstance(cfg, dict)
+  assert set(cfg.keys()) == ALLOWED_LEAD_YAML_KEYS
+  assert cfg["schema_version"] == "1"
+  assert isinstance(cfg["description"], str) and cfg["description"].strip()
+  assert cfg["agent_instructions"] == "agents.md"
+  assert set(cfg.keys()).isdisjoint(
+      DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
+  )
+
+  skills_list = cfg["skills"]
+  assert isinstance(skills_list, list) and len(skills_list) == 2
+  seen_uris = set()
+  for entry in skills_list:
+    assert isinstance(entry, dict)
+    assert set(entry.keys()).issubset(ALLOWED_LEAD_SKILL_ENTRY_KEYS)
+    assert "uri" in entry
+    assert entry.get("optional", False) is False
+    uri = entry["uri"]
+    assert PINNED_GITHUB_URI_RE.match(uri)
+    seen_uris.add(uri)
+
+  assert len(seen_uris) == 2
+  assert any("skills/egm-brainstorm" in u for u in seen_uris)
+  assert any("adapters/scion/skills/egm-scion-runtime" in u for u in seen_uris)
+
+  # Check no local skills dir under adapters/scion/templates/egm-brainstorm
+  assert not (brainstorm_dir / "skills").exists()
+  # Check no forked skills/egm-brainstorm/SKILL.md under adapters/scion/
+  assert not (repo_root / "adapters/scion/skills/egm-brainstorm").exists()
 
 
 def test_runtime_contract_sections(repo_root: Path) -> None:
@@ -1248,3 +1306,108 @@ def test_review_lead_secondary_routing(repo_root: Path) -> None:
   )
 
 
+def test_brainstorm_lead_workflow_and_handoff(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-brainstorm/agents.md conforms to lead workflow and handoff requirements."""
+  agents_path = repo_root / "adapters/scion/templates/egm-brainstorm/agents.md"
+  assert agents_path.exists(), "agents.md must exist"
+  raw = agents_path.read_text(encoding="utf-8")
+
+  # Zero /tmp strings
+  assert "/tmp" not in raw, "agents.md must not contain literal /tmp"
+
+  # Zero broken relative markdown links outside backticks
+  clean_raw = re.sub(r"```[\s\S]*?```", "", raw)
+  clean_raw = re.sub(r"`[^`]*`", "", clean_raw)
+  for match in re.finditer(r"\[([^\]]+)\]\(([^\)]+)\)", clean_raw):
+    target = match.group(2).strip()
+    assert target.startswith(("http://", "https://", "#")), (
+        f"Unexpected relative markdown link in agents.md: {target!r}"
+    )
+
+  assert "Critical Link & Boundary Hygiene" not in raw
+  assert "test_link_integrity.py" not in raw
+  assert "ZERO literal temp path strings" not in raw
+
+  _assert_tokens(
+      raw,
+      (
+          "ls -d $HOME/.*/skills/*/",
+          "egm-scion-runtime/SKILL.md",
+          "egm-brainstorm/SKILL.md",
+          "disable-model-invocation",
+          "../../docs/codex.md",
+          "<skills_root>/egm-scion-runtime/resources/",
+          "Readiness Checkpoint",
+          "Review with Goldfishes",
+          *EXPECTED_BRAINSTORM_WORKERS,
+          "egm-style",
+          "egm-synthesizer",
+          "egm-bootstrap-orchestrator",
+          "Mode: BRAINSTORM",
+          "<store>/<program>/briefs/<agent>.md",
+          "<store>/<program>/inbox/<agent>.md",
+          "REPORT",
+          "<= 500",
+          "<= 8",
+          "-r<N>",
+          "sciontool status blocked",
+          "<store>/<program>/concepts_brief.md",
+          "openspec/",
+          "Options 0 and 1 only",
+          "formats/resolver.md",
+          "egm-draft",
+          "sciontool status ask_user",
+          "scion message",
+          "<= 2000",
+      ),
+      "egm-brainstorm agents.md contract tokens",
+  )
+
+
+def test_brainstorm_lead_failure_recovery(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-brainstorm/agents.md enforces preflight, failure recovery, provenance, and teardown ordering."""
+  agents_path = repo_root / "adapters/scion/templates/egm-brainstorm/agents.md"
+  assert agents_path.exists(), "agents.md must exist"
+  raw = agents_path.read_text(encoding="utf-8")
+
+  # Zero /tmp strings
+  assert "/tmp" not in raw, "agents.md must not contain literal /tmp"
+
+  # Preflight, Failure Recovery & Provenance checks
+  _assert_tokens(
+      raw,
+      (
+          "Shared Store & Missing-Store Halt",
+          "HALT immediately before launching any worker container",
+          "<store>/egm-models.yaml",
+          "<store>/<program>/preflight.md",
+          "scion schedule create",
+          "delete active schedules before any halt, stand-down, or close",
+          "Strict 3-Step Collection, Dropped-Message Recovery & Teardown Order",
+          "scion look <agent> --full --plain",
+          "scion delete <agent>",
+          "Single Crash Retry & Degraded-Diversity Fallback",
+          "-retry",
+          "UNAVAILABLE",
+          "fallback",
+          "panels.brainstorm",
+          "panels.default",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+          "Zero-Runnable-Harness Hard Halt",
+          "HALT unconditionally",
+          "NEVER run same-context Goldfish critique",
+          "scion harness-config list",
+          "Model Garden",
+      ),
+      "egm-brainstorm preflight & failure recovery tokens",
+  )
+
+  # Verify strict 3-step teardown ordering: reading inbox before scion look before scion delete
+  recovery_section = _section(raw, "Strict 3-Step Collection", "Single Crash Retry")
+  idx_inbox = recovery_section.index("<store>/<program>/inbox/<agent>.md")
+  idx_look = recovery_section.index("scion look <agent> --full --plain")
+  idx_delete = recovery_section.index("scion delete <agent>")
+  assert idx_inbox < idx_look < idx_delete, "Strict 3-step recovery order must be inbox read -> scion look -> scion delete"
