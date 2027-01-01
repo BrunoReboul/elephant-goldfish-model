@@ -1778,3 +1778,124 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path):
     assert not p.is_symlink()
     assert len(data) <= max_bytes
     assert b"\r" not in data
+
+def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path) -> None:
+  """Verifies sync_templates check mode, drift detection rules, and safety invariants."""
+  import shutil
+  import subprocess
+  import sys
+  import scripts.sync_scion_templates as sbt
+
+  def setup_copy(sub_name: str) -> Path:
+    copy_dir = tmp_path / sub_name
+    for sub in ("agents", "resources", "skills", "adapters/scion"):
+      src = repo_root / sub
+      if src.exists():
+        dst = copy_dir / sub
+        shutil.copytree(src, dst)
+    sbt.sync_templates(copy_dir)
+    return copy_dir
+
+  # Initialize tmp_path with synchronized templates
+  base_dir = setup_copy("base_sync")
+
+  # 1. Idempotency right after sync: check_sync returns [] and exit 0
+  issues = sbt.check_sync(base_dir)
+  assert issues == []
+
+  # Test each drift condition on fresh isolated copies
+  # (a) persona-body-drift
+  copy_dir = setup_copy("drift_persona")
+  worker_agents = copy_dir / "adapters/scion/templates/egm-comprehension/agents.md"
+  worker_agents.write_text("corrupted persona body", encoding="utf-8")
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "persona-body-drift" for i in issues)
+
+  # (b) yaml-schema-drift
+  copy_dir = setup_copy("drift_yaml")
+  worker_yaml = copy_dir / "adapters/scion/templates/egm-comprehension/scion-agent.yaml"
+  worker_yaml.write_text("schema_version: '99'\n", encoding="utf-8")
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "yaml-schema-drift" for i in issues)
+
+  # (c) sha-pin-drift
+  copy_dir = setup_copy("drift_sha")
+  lead_yaml = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  text = lead_yaml.read_text(encoding="utf-8")
+  bad_text = text.replace(sbt.PINNED_COMMIT_SHA, "b" * 40)
+  lead_yaml.write_text(bad_text, encoding="utf-8")
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "sha-pin-drift" for i in issues)
+
+  # (d) resource-mirror-drift
+  copy_dir = setup_copy("drift_res")
+  res_file = copy_dir / "adapters/scion/skills/egm-scion-runtime/resources/execution_instructions.md"
+  res_file.write_text("drifted resource", encoding="utf-8")
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "resource-mirror-drift" for i in issues)
+
+  # (e) lf-line-endings
+  copy_dir = setup_copy("drift_crlf")
+  crlf_file = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  crlf_file.write_bytes(crlf_file.read_bytes().replace(b"\n", b"\r\n"))
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "lf-line-endings" for i in issues)
+
+  # (f) extra-file
+  copy_dir = setup_copy("drift_extra")
+  extra = copy_dir / "adapters/scion/templates/egm-review/extra.txt"
+  extra.write_text("extra", encoding="utf-8")
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "extra-file" for i in issues)
+
+  # (g) missing-file
+  copy_dir = setup_copy("drift_missing")
+  missing = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  missing.unlink()
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "missing-file" for i in issues)
+
+  # (h) symlink-forbidden
+  copy_dir = setup_copy("drift_symlink")
+  target_file = copy_dir / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  target_file.unlink()
+  try:
+    target_file.symlink_to(copy_dir / "adapters/scion/skills/egm-scion-runtime/SKILL.md")
+    issues = sbt.check_sync(copy_dir)
+    assert any(i.rule == "symlink-forbidden" for i in issues)
+  except OSError:
+    pass  # Windows / restricted environments
+
+  # (i) forked-skill
+  copy_dir = setup_copy("drift_fork")
+  fork_dir = copy_dir / "adapters/scion/skills/some-custom-skill"
+  fork_dir.mkdir(parents=True, exist_ok=True)
+  (fork_dir / "SKILL.md").write_text("---\nname: some-custom-skill\n---\nbody", encoding="utf-8")
+  issues = sbt.check_sync(copy_dir)
+  assert any(i.rule == "forked-skill" for i in issues)
+
+  # Test invalid / empty sha values
+  for bad_sha in ("", "HEAD", "a" * 39, "A" * 40, "１" * 40):
+    with pytest.raises(ValueError):
+      sbt.check_sync(base_dir, sha=bad_sha)
+
+  # Verify CLI --check mode via subprocess
+  script_path = repo_root / "scripts/sync_scion_templates.py"
+  drifted_copy = setup_copy("cli_drift")
+  (drifted_copy / "adapters/scion/templates/egm-review/scion-agent.yaml").unlink()
+  res = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(drifted_copy), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert res.returncode == 1
+  assert "missing-file" in res.stderr
+
+  ok_copy = setup_copy("cli_ok")
+  res_ok = subprocess.run(
+      [sys.executable, str(script_path), "--repo-root", str(ok_copy), "--check"],
+      capture_output=True,
+      text=True,
+  )
+  assert res_ok.returncode == 0
+
