@@ -118,7 +118,7 @@ Each worker starts in a fresh container with zero lead conversation history.
 
 | Canonical EGM Primitive | Scion Mechanism & Lifecycle |
 |---|---|
-| `invoke_subagent` / `Agent` / `spawn_agent` | Flat `scion start <agent> --template <egm-worker>` with `<= 500`-char pointer to `<store>/<program>/briefs/<agent>.md` (§1) |
+| `invoke_subagent` / `Agent` / `spawn_agent` | Flat `scion start <agent> --type <egm-worker>` with `<= 500`-char pointer to `<store>/<program>/briefs/<agent>.md` (§1) |
 | `egm-synthesizer` / `egm-bootstrap-orchestrator` | **Forbidden** as nested containers; lead runs consolidation and coordination directly |
 | Per-call model override | Resolved via `<store>/egm-models.yaml` (§3) at `scion start` |
 | `ask_question` / `AskUserQuestion` | `sciontool status ask_user` + `scion message` (`<= 2000` chars, §5) |

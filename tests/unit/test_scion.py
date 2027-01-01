@@ -137,6 +137,7 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
           "invoke_subagent",
           "Agent",
           "spawn_agent",
+          "scion start <agent> --type <egm-worker>",
           "ask_question",
           "AskUserQuestion",
           "scion schedule create",
@@ -149,6 +150,7 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
       ),
       "§2 host primitive mapping",
   )
+  assert "--template" not in raw
 
   # §3 Minimal egm-models.yaml hook
   _assert_tokens(
