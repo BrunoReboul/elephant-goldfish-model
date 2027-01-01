@@ -61,9 +61,10 @@ def test_heading_slug_keeps_underscores() -> None:
   assert extract_headers("## Use `foo_bar` mode") == {"use-foo_bar-mode"}
 
 
-@pytest.fixture
-def repo_root(tmp_path: pathlib.Path) -> pathlib.Path:
-  return tmp_path
+def test_repo_root_fixture_points_to_repository_root(repo_root: pathlib.Path) -> None:
+  """Verifies that repo_root points to the actual repository root, not tmp_path."""
+  assert (repo_root / "adapters/scion/skills/egm-scion-runtime/SKILL.md").is_file()
+  assert (repo_root / "resources/execution_instructions.md").is_file()
 
 
 def test_mirrored_resources_exempted_while_runtime_skill_checked(
