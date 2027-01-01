@@ -18,6 +18,9 @@ schema_version: "1"
 defaults: inherit
 
 roles:
+  # Explicit inherit role entry (lead role inheriting project/template defaults)
+  egm-review: inherit
+
   # 1. Zoom Out (Strategic alignment and boundary check)
   egm-zoom-out:
     harness_config: claude
@@ -38,7 +41,7 @@ roles:
   # 3. Design Critic (Architectural critique and boundary enforcement)
   egm-design:
     harness_config: claude
-    model: large
+    model: publishers/anthropic/models/claude-sonnet-4@20250514
     fallback:
       - harness_config: antigravity
       - harness_config: gemini
@@ -49,6 +52,7 @@ roles:
     fallback:
       - harness_config: claude
       - harness_config: gemini
+        model: publishers/meta/models/llama-3.3-70b-instruct-maas
 
   # 5. Codebase Details (Low-level symbol tracing and dependency graph navigation)
   egm-codebase-details:
