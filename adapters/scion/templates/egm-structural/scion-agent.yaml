@@ -1,0 +1,3 @@
+schema_version: "1"
+description: "Structural Layout Validator and Document Architect persona focused on symmetry, heading hierarchy, formatting, and template compliance."
+agent_instructions: agents.md

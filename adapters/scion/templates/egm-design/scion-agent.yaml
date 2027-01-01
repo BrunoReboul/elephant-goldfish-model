@@ -1,0 +1,3 @@
+schema_version: "1"
+description: "Hostile Design Critic persona focused on system architecture, scalability, infrastructure economics, and unmitigated risks."
+agent_instructions: agents.md

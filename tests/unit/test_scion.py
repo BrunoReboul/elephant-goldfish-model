@@ -22,6 +22,28 @@ EXPECTED_GOLDFISH_WORKERS = {
     "egm-inventive-catalyst": "agents/inventive_catalyst.md",
 }
 
+ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
+FORBIDDEN_WORKER_YAML_KEYS = {"harness", "harness_config", "explicit_workspace", "config_dir"}
+IGNORED_WORKER_ENV_KEYS = {"image", "resources", "volumes", "kubernetes", "hub", "telemetry"}
+DISALLOWED_MODEL_PIN_KEYS = {"model", "default_harness_config"}
+EXCLUDED_ORCHESTRATOR_TEMPLATES = ("egm-synthesizer", "egm-bootstrap-orchestrator")
+DISALLOWED_CLI_SNIPPETS = ("scion start", "scion message", "sciontool status", "scion look", "scion delete")
+
+
+def _parse_canonical_agent(path: Path) -> tuple[dict, str]:
+  lines = path.read_text(encoding="utf-8").splitlines()
+  assert lines and lines[0].strip() == "---", f"{path} must start with YAML frontmatter"
+  end_idx = None
+  for idx, line in enumerate(lines[1:], start=1):
+    if line.strip() == "---":
+      end_idx = idx
+      break
+  assert end_idx is not None, f"{path} frontmatter must be closed with ---"
+  fm = yaml.safe_load("\n".join(lines[1:end_idx]))
+  assert isinstance(fm, dict), f"{path} frontmatter must be a mapping"
+  body = "\n".join(lines[end_idx + 1:]).strip()
+  return fm, body
+
 MIRRORED_RESOURCE_FILES = (
     "execution_instructions.md",
     "document_standards/feature-spec-standard.md",
@@ -57,6 +79,112 @@ def _section(text: str, start_heading: str, end_heading: str) -> str:
   start = text.index(start_heading)
   end = text.index(end_heading, start)
   return text[start:end]
+
+
+def test_goldfish_worker_schemas(repo_root: Path) -> None:
+  """Verifies all 8 Goldfish worker scion-agent.yaml contracts."""
+  templates_root = repo_root / "adapters/scion/templates"
+  for worker, canonical_rel in EXPECTED_GOLDFISH_WORKERS.items():
+    worker_dir = templates_root / worker
+    assert worker_dir.is_dir(), f"Missing worker template directory: {worker_dir}"
+    contents = sorted(p.name for p in worker_dir.iterdir())
+    assert contents == ["agents.md", "scion-agent.yaml"], f"Worker {worker} must contain exactly scion-agent.yaml and agents.md"
+
+    yaml_path = worker_dir / "scion-agent.yaml"
+    assert yaml_path.is_file() and not yaml_path.is_symlink()
+    assert yaml_path.stat().st_size <= MAX_FILE_BYTES
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    assert isinstance(cfg, dict)
+    assert set(cfg.keys()) == ALLOWED_WORKER_YAML_KEYS
+    assert cfg["schema_version"] == "1"
+    assert cfg["agent_instructions"] == "agents.md"
+
+    canonical_path = repo_root / canonical_rel
+    canonical_fm, _ = _parse_canonical_agent(canonical_path)
+    expected_desc = canonical_fm.get("description")
+    assert isinstance(expected_desc, str) and expected_desc.strip()
+    assert cfg["description"] == expected_desc
+
+    assert set(cfg.keys()).isdisjoint(
+        FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS | DISALLOWED_MODEL_PIN_KEYS
+    )
+
+
+def test_goldfish_worker_verbatim_wrapping(repo_root: Path) -> None:
+  """Verifies all 8 Goldfish workers agents.md wrapper and verbatim body."""
+  templates_root = repo_root / "adapters/scion/templates"
+  for worker, canonical_rel in EXPECTED_GOLDFISH_WORKERS.items():
+    worker_dir = templates_root / worker
+    agents_path = worker_dir / "agents.md"
+    assert agents_path.is_file() and not agents_path.is_symlink()
+    assert agents_path.stat().st_size <= MAX_FILE_BYTES
+    raw = agents_path.read_text(encoding="utf-8")
+
+    assert "/tmp" not in raw
+    assert "\n---\n" in raw
+
+    wrapper, canonical_part = raw.split("\n---\n", 1)
+    assert "name:" not in wrapper
+    assert "license:" not in wrapper
+    for snippet in DISALLOWED_CLI_SNIPPETS:
+      assert snippet not in raw, f"Disallowed CLI snippet {snippet!r} in {agents_path}"
+
+    _assert_tokens(
+        wrapper,
+        (
+            "read-only",
+            "openspec/",
+            "mutating shell",
+            "<store>/<program>/briefs/<agent>.md",
+            "supersede repo-relative",
+            "<store>/<program>/inbox/<agent>.md",
+            "@<lead>",
+            "concise readiness notification",
+            "missing or unreadable",
+            "cannot be written",
+            "halt immediately",
+        ),
+        f"{worker} wrapper",
+    )
+
+    _, canonical_body = _parse_canonical_agent(repo_root / canonical_rel)
+    assert canonical_part.strip() == canonical_body
+
+
+def test_goldfish_worker_exclusions_and_limits(repo_root: Path) -> None:
+  """Verifies template folder structure, exclusions, file limits, and config bounds."""
+  templates_root = repo_root / "adapters/scion/templates"
+  assert templates_root.is_dir()
+
+  for orch in EXCLUDED_ORCHESTRATOR_TEMPLATES:
+    orch_path = templates_root / orch
+    assert not orch_path.exists() and not orch_path.is_symlink(), (
+        f"Orchestrator template must not exist yet: {orch}"
+    )
+
+  actual_template_dirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
+  assert actual_template_dirs == set(EXPECTED_GOLDFISH_WORKERS)
+
+  loose_files = [p for p in templates_root.iterdir() if not p.is_dir()]
+  assert not loose_files, f"Found loose files directly under templates: {loose_files}"
+
+  for p in templates_root.rglob("*"):
+    assert not p.is_symlink(), f"Symlink forbidden under templates: {p}"
+    if p.is_file():
+      assert p.stat().st_size <= MAX_FILE_BYTES
+
+  for skill_dir in (repo_root / "adapters/scion/skills").iterdir():
+    if skill_dir.is_dir():
+      assert not (skill_dir / "SKILL.md").exists() or skill_dir.name == "egm-scion-runtime"
+
+  for worker in EXPECTED_GOLDFISH_WORKERS:
+    yaml_path = templates_root / worker / "scion-agent.yaml"
+    assert yaml_path.is_file(), f"Missing {yaml_path}"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    assert isinstance(cfg, dict), f"Expected YAML mapping in {yaml_path}"
+    assert set(cfg.keys()).isdisjoint(
+        DISALLOWED_MODEL_PIN_KEYS | FORBIDDEN_WORKER_YAML_KEYS | IGNORED_WORKER_ENV_KEYS
+    )
 
 
 def test_runtime_contract_sections(repo_root: Path) -> None:
