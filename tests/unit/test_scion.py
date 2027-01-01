@@ -2899,3 +2899,75 @@ def test_packaging_non_regression(repo_root: Path, tmp_path: Path) -> None:
   _validate_scion_templates_schema(repo_root)
   _validate_scion_boundaries_and_sha_pins(repo_root)
   assert time.monotonic() - t0 <= 10.0
+
+
+def test_scion_doc_completeness(repo_root: Path) -> None:
+  """Verifies docs/scion.md exists, meets size/format bounds, and covers all required Scion invariants."""
+  doc_path = repo_root / "docs/scion.md"
+  assert doc_path.is_file()
+  assert not doc_path.is_symlink()
+  raw_bytes = doc_path.read_bytes()
+  assert len(raw_bytes) <= MAX_FILE_BYTES
+  assert b"\r" not in raw_bytes
+  text = doc_path.read_text(encoding="utf-8")
+  assert "/tmp" not in text
+  for secret_pat in [
+      r"sk-[a-zA-Z0-9]{20,}",
+      r"AIza[0-9A-Za-z-_]{35}",
+      r"ghp_[a-zA-Z0-9]{36}",
+      r"ya29\.[0-9A-Za-z-_]+",
+      r"BEGIN PRIVATE KEY",
+  ]:
+    assert not re.search(secret_pat, text)
+
+  # Check key topic coverages
+  for token in [
+      "Phase 1 Experimental",
+      "Phase 2 Supported",
+      "egm-brainstorm",
+      "egm-draft",
+      "egm-review",
+      "egm-codebase-details",
+      "egm-comprehension",
+      "egm-design",
+      "egm-implementation-readiness",
+      "egm-inventive-catalyst",
+      "egm-structural",
+      "egm-style",
+      "egm-zoom-out",
+      "scion templates import-url",
+      "Load Templates",
+      "scion templates sync",
+      "scion start --upload-template",
+      "scion templates list",
+      "scion templates show",
+      "Shared workspace",
+      "Git repo",
+      "Empty per-agent",
+      "/scion-volumes/scratchpad/egm/",
+      "EGM_STORE",
+      "briefs/",
+      "inbox/",
+      "openspec/",
+      "egm-models.yaml",
+      "publishers/",
+      "Roles-Not-Models",
+      "--harness-config",
+      "--model",
+      "preflight",
+      "Reviewer Provenance",
+      "Degraded Diversity",
+      "Step 6.3",
+      "Drafting-Only Execution Rules",
+      "egm-bootstrap",
+      "egm-drift-report",
+      "egm-lite",
+      "egm-resolve",
+      "egm-review-loop",
+      "vX.Y.Z",
+      "scripts/sync_scion_templates.py --check",
+      "PINNED_COMMIT_SHA",
+      "GITHUB_REPO",
+  ]:
+    assert token in text, f"Missing required token in docs/scion.md: {token}"
+
