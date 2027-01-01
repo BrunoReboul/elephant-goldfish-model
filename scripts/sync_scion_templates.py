@@ -3,11 +3,15 @@
 
 """Deterministic Scion template compiler, lead manifests, and mirrored resource synchronizer."""
 
+import argparse
 from collections import OrderedDict
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
+import shutil
+import sys
+
 import yaml
 
 PINNED_COMMIT_SHA = "c25db1d645b2e694f74c538cb07e48141ae43e26"
@@ -125,9 +129,11 @@ def _parse_canonical_agent(path: Path) -> tuple[str, str]:
   return description, body
 
 
-def _verify_skill_targets(root: Path) -> None:
+def _verify_skill_targets(root: Path, *, check_runtime_skill: bool = True) -> None:
   for _, skill_uris in LEAD_TEMPLATES.values():
     for uri in skill_uris:
+      if not check_runtime_skill and uri == "adapters/scion/skills/egm-scion-runtime":
+        continue
       skill_md = root / uri / "SKILL.md"
       _assert_safe_path(root, skill_md)
       if not skill_md.is_file() or skill_md.is_symlink():
@@ -208,14 +214,14 @@ def build_expected_files(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str 
 
   # 8 Worker templates
   for worker_name, canonical_rel in GOLDFISH_WORKERS.items():
-    expected[f"adapters/scion/templates/{worker_name}/scion-agent.yaml"] = _render_scion_yaml(
-        f"Stateless {worker_name} Goldfish worker template.", repo, sha, ()
-    )
     canonical_path = root / canonical_rel
     _assert_safe_path(root, canonical_path)
     if not canonical_path.is_file() or canonical_path.is_symlink():
       raise ValueError(f"Missing canonical agent: {canonical_path}")
-    _, body = _parse_canonical_agent(canonical_path)
+    description, body = _parse_canonical_agent(canonical_path)
+    expected[f"adapters/scion/templates/{worker_name}/scion-agent.yaml"] = _render_scion_yaml(
+        description, repo, sha, ()
+    )
     expected[f"adapters/scion/templates/{worker_name}/agents.md"] = _render_worker_agents_md(body)
 
   # Mirrored resources
@@ -240,33 +246,56 @@ class DriftIssue:
     return f"{self.path}: [{self.rule}] {self.detail}"
 
 
+def _has_symlinked_prefix(rel: str, symlinked_rels: set[str]) -> bool:
+  return any(rel == s or rel.startswith(f"{s}/") for s in symlinked_rels)
+
+
+def _iter_non_symlink_entries(root_dir: Path) -> list[Path]:
+  entries: list[Path] = []
+  try:
+    for p in sorted(root_dir.iterdir(), key=lambda x: x.name):
+      if p.is_symlink():
+        continue
+      entries.append(p)
+      if p.is_dir():
+        entries.extend(_iter_non_symlink_entries(p))
+  except OSError:
+    pass
+  return entries
+
+
 def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_REPO) -> list[DriftIssue]:
   _validate_sha(sha)
   _validate_repo(repo)
-  _assert_safe_path(root, root / "adapters/scion")
 
   issues: list[DriftIssue] = []
+  symlinked_rels: set[str] = set()
 
   scion_root = root / "adapters/scion"
-  if scion_root.is_dir():
-    managed_roots = [
-        scion_root,
-        scion_root / "templates",
-        scion_root / "skills",
-        scion_root / "skills/egm-scion-runtime",
-        scion_root / "skills/egm-scion-runtime/resources",
-    ]
-    for mr in managed_roots:
-      if mr.exists() and mr.is_symlink():
-        rel = mr.relative_to(root).as_posix()
-        issues.append(DriftIssue(rel, "symlink-forbidden", f"Managed root is a symlink: {mr}"))
+  managed_roots = [
+      scion_root,
+      scion_root / "templates",
+      scion_root / "skills",
+      scion_root / "skills/egm-scion-runtime",
+      scion_root / "skills/egm-scion-runtime/resources",
+  ]
+  for mr in managed_roots:
+    rel = mr.relative_to(root).as_posix()
+    if _has_symlinked_prefix(rel, symlinked_rels):
+      continue
+    if mr.is_symlink():
+      symlinked_rels.add(rel)
+      issues.append(DriftIssue(rel, "symlink-forbidden", f"Managed root is a symlink: {mr}"))
 
-    def walk_no_symlinks(dir_path: Path):
+  if scion_root.is_dir() and not scion_root.is_symlink():
+    def walk_no_symlinks(dir_path: Path) -> None:
       try:
         for p in dir_path.iterdir():
           rel = p.relative_to(root).as_posix()
           if p.is_symlink():
-            issues.append(DriftIssue(rel, "symlink-forbidden", f"Symlink detected: {p}"))
+            if rel not in symlinked_rels:
+              symlinked_rels.add(rel)
+              issues.append(DriftIssue(rel, "symlink-forbidden", f"Symlink detected: {p}"))
             continue
           if p.is_dir():
             walk_no_symlinks(p)
@@ -275,8 +304,23 @@ def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_R
 
     walk_no_symlinks(scion_root)
 
+  runtime_rel = "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  runtime_skill_path = root / runtime_rel
+  if (
+      not _has_symlinked_prefix(runtime_rel, symlinked_rels)
+      and runtime_skill_path.is_file()
+      and not runtime_skill_path.is_symlink()
+  ):
+    _verify_skill_targets(root)
+  else:
+    _verify_skill_targets(root, check_runtime_skill=False)
+
   skills_dir = scion_root / "skills"
-  if skills_dir.is_dir() and not skills_dir.is_symlink():
+  if (
+      not _has_symlinked_prefix("adapters/scion/skills", symlinked_rels)
+      and skills_dir.is_dir()
+      and not skills_dir.is_symlink()
+  ):
     try:
       for sub in skills_dir.iterdir():
         if sub.is_dir() and not sub.is_symlink():
@@ -294,16 +338,16 @@ def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_R
 
   preserved_paths = [
       *[f"adapters/scion/templates/{lead_name}/agents.md" for lead_name in LEAD_TEMPLATES],
-      "adapters/scion/skills/egm-scion-runtime/SKILL.md",
+      runtime_rel,
   ]
 
   all_checked_paths = set(expected.keys()) | set(preserved_paths)
 
   for rel in sorted(all_checked_paths):
-    path = root / rel
-    if any(i.path == rel and i.rule == "symlink-forbidden" for i in issues):
+    if _has_symlinked_prefix(rel, symlinked_rels):
       continue
 
+    path = root / rel
     if not path.is_file() or path.is_symlink():
       issues.append(DriftIssue(rel, "missing-file", f"File missing or not a regular file: {rel}"))
       continue
@@ -329,50 +373,73 @@ def check_sync(root: Path, *, sha: str = PINNED_COMMIT_SHA, repo: str = GITHUB_R
 
     expected_bytes = expected.get(rel)
     if expected_bytes is not None and raw_bytes != expected_bytes:
-      if rel.endswith("/scion-agent.yaml") and rel.count("/") == 4:
-        rule = "yaml-schema-drift"
-        try:
-          fm = yaml.safe_load(raw_bytes.decode("utf-8", errors="ignore"))
-          if isinstance(fm, dict):
-            skills = fm.get("skills")
-            if isinstance(skills, list):
-              for entry in skills:
-                if isinstance(entry, dict):
-                  uri = entry.get("uri", "")
-                  if sha not in uri or repo not in uri:
-                    rule = "sha-pin-drift"
-                    break
-        except yaml.YAMLError:
+      if rel.endswith("/scion-agent.yaml"):
+        is_lead = Path(rel).parent.name in LEAD_TEMPLATES
+        if is_lead:
           rule = "yaml-schema-drift"
-        issues.append(DriftIssue(rel, rule, f"Lead scion-agent.yaml drift: {rel}"))
-      elif rel.endswith("/scion-agent.yaml"):
-        issues.append(DriftIssue(rel, "yaml-schema-drift", f"Worker scion-agent.yaml drift: {rel}"))
+          expected_prefix = f"https://github.com/{repo}/tree/{sha}/"
+          try:
+            fm = yaml.safe_load(raw_bytes.decode("utf-8", errors="ignore"))
+            if isinstance(fm, dict):
+              skills = fm.get("skills")
+              if isinstance(skills, list):
+                for entry in skills:
+                  if isinstance(entry, dict):
+                    uri = entry.get("uri", "")
+                    if not isinstance(uri, str) or not uri.startswith(expected_prefix):
+                      rule = "sha-pin-drift"
+                      break
+          except yaml.YAMLError:
+            rule = "yaml-schema-drift"
+          issues.append(DriftIssue(rel, rule, f"Lead scion-agent.yaml drift: {rel}"))
+        else:
+          issues.append(DriftIssue(rel, "yaml-schema-drift", f"Worker scion-agent.yaml drift: {rel}"))
       elif rel.endswith("/agents.md"):
         issues.append(DriftIssue(rel, "persona-body-drift", f"Persona body drift: {rel}"))
       else:
         issues.append(DriftIssue(rel, "resource-mirror-drift", f"Resource mirror drift: {rel}"))
 
   templates_dir = root / "adapters/scion/templates"
-  if templates_dir.is_dir() and not templates_dir.is_symlink():
-    try:
-      for p in templates_dir.glob("**/*"):
-        if p.is_file() and not p.is_symlink():
-          rel = p.relative_to(root).as_posix()
-          if rel not in expected and rel not in preserved_paths:
-            issues.append(DriftIssue(rel, "extra-file", f"Unexpected extra file: {rel}"))
-    except OSError:
-      pass
+  expected_template_dirs = {
+      f"adapters/scion/templates/{name}"
+      for name in set(LEAD_TEMPLATES) | set(GOLDFISH_WORKERS)
+  }
+  if (
+      not _has_symlinked_prefix("adapters/scion/templates", symlinked_rels)
+      and templates_dir.is_dir()
+      and not templates_dir.is_symlink()
+  ):
+    for p in _iter_non_symlink_entries(templates_dir):
+      rel = p.relative_to(root).as_posix()
+      if p.is_file():
+        if rel not in expected and rel not in preserved_paths:
+          issues.append(DriftIssue(rel, "extra-file", f"Unexpected extra file: {rel}"))
+      elif p.is_dir():
+        if rel not in expected_template_dirs:
+          issues.append(DriftIssue(rel, "extra-file", f"Unexpected extra directory: {rel}"))
 
   res_root = root / "adapters/scion/skills/egm-scion-runtime/resources"
-  if res_root.is_dir() and not res_root.is_symlink():
-    try:
-      for p in res_root.glob("**/*"):
-        if p.is_file() and not p.is_symlink():
-          rel = p.relative_to(root).as_posix()
-          if rel not in expected:
-            issues.append(DriftIssue(rel, "extra-file", f"Unexpected extra resource file: {rel}"))
-    except OSError:
-      pass
+  expected_res_dirs: set[str] = set()
+  for rel in expected:
+    if rel.startswith("adapters/scion/skills/egm-scion-runtime/resources/"):
+      for parent in Path(rel).parents:
+        parent_posix = parent.as_posix()
+        if parent_posix.startswith("adapters/scion/skills/egm-scion-runtime/resources/"):
+          expected_res_dirs.add(parent_posix)
+
+  if (
+      not _has_symlinked_prefix("adapters/scion/skills/egm-scion-runtime/resources", symlinked_rels)
+      and res_root.is_dir()
+      and not res_root.is_symlink()
+  ):
+    for p in _iter_non_symlink_entries(res_root):
+      rel = p.relative_to(root).as_posix()
+      if p.is_file():
+        if rel not in expected:
+          issues.append(DriftIssue(rel, "extra-file", f"Unexpected extra resource file: {rel}"))
+      elif p.is_dir():
+        if rel not in expected_res_dirs:
+          issues.append(DriftIssue(rel, "extra-file", f"Unexpected extra resource directory: {rel}"))
 
   return sorted(set(issues), key=lambda i: (i.path, i.rule, i.detail))
 
@@ -388,10 +455,14 @@ def sync_templates(root: Path, *, check: bool = False, sha: str | None = None, r
   else:
     _validate_repo(repo)
 
+  if check:
+    return check_sync(root, sha=sha, repo=repo)
+
   _assert_safe_path(root, root / "adapters/scion")
   _assert_safe_path(root, root / "adapters/scion/templates")
   _assert_safe_path(root, root / "adapters/scion/skills")
   _assert_safe_path(root, root / "adapters/scion/skills/egm-scion-runtime")
+  _assert_safe_path(root, root / "adapters/scion/skills/egm-scion-runtime/resources")
 
   # Verify preserved files exist and are safe BEFORE writing anything
   for lead_name in LEAD_TEMPLATES:
@@ -406,34 +477,48 @@ def sync_templates(root: Path, *, check: bool = False, sha: str | None = None, r
     raise ValueError(f"Missing or invalid runtime skill: {runtime_skill}")
 
   _verify_skill_targets(root)
-
-  if check:
-    issues = check_sync(root, sha=sha, repo=repo)
-    if issues:
-      for issue in issues:
-        import sys
-        print(issue, file=sys.stderr)
-      return issues
-    return []
-
   expected = build_expected_files(root, sha=sha, repo=repo)
 
-  # Pruning unexpected extra files under adapters/scion/templates/ and adapters/scion/skills/egm-scion-runtime/resources/
   templates_dir = root / "adapters/scion/templates"
+  res_root = root / "adapters/scion/skills/egm-scion-runtime/resources"
+
+  # Reject any symlinks inside managed output trees before mutating disk
+  for managed_dir in (templates_dir, res_root):
+    if managed_dir.is_dir():
+      for p in managed_dir.glob("**/*"):
+        if p.is_symlink():
+          raise ValueError(f"Symlink detected in path: {p}")
+
+  for rel_path in expected:
+    _assert_safe_path(root, root / rel_path)
+
+  # Prune unexpected extra files and stale directories under adapters/scion/templates/
+  expected_template_dirs = set(LEAD_TEMPLATES) | set(GOLDFISH_WORKERS)
   if templates_dir.is_dir():
-    for p in templates_dir.glob("**/*"):
+    for p in list(templates_dir.glob("**/*")):
       if p.is_file():
         rel = p.relative_to(root).as_posix()
         if rel not in expected and rel.startswith("adapters/scion/templates/"):
           p.unlink()
+    for child in list(templates_dir.iterdir()):
+      if child.is_dir():
+        if child.name not in expected_template_dirs:
+          shutil.rmtree(child)
+        else:
+          for sub in sorted((d for d in child.glob("**/*") if d.is_dir()), key=lambda x: len(x.parts), reverse=True):
+            if not any(sub.iterdir()):
+              sub.rmdir()
 
-  res_root = root / "adapters/scion/skills/egm-scion-runtime/resources"
+  # Prune unexpected extra files and empty stale subdirectories under resources/
   if res_root.is_dir():
-    for p in res_root.glob("**/*"):
+    for p in list(res_root.glob("**/*")):
       if p.is_file():
         rel = p.relative_to(root).as_posix()
         if rel not in expected and rel.startswith("adapters/scion/skills/egm-scion-runtime/resources/"):
           p.unlink()
+    for sub in sorted((d for d in res_root.glob("**/*") if d.is_dir()), key=lambda x: len(x.parts), reverse=True):
+      if not any(sub.iterdir()):
+        sub.rmdir()
 
   # Write all expected files
   for rel_path, data in expected.items():
@@ -446,7 +531,6 @@ def sync_templates(root: Path, *, check: bool = False, sha: str | None = None, r
 
 
 def main(argv: list[str] | None = None) -> int:
-  import argparse
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--check", action="store_true")
   parser.add_argument("--sha")
@@ -456,9 +540,12 @@ def main(argv: list[str] | None = None) -> int:
 
   try:
     if args.check:
-      issues = check_sync(args.repo_root, sha=args.sha if args.sha is not None else PINNED_COMMIT_SHA, repo=args.repo if args.repo is not None else GITHUB_REPO)
+      issues = check_sync(
+          args.repo_root,
+          sha=args.sha if args.sha is not None else PINNED_COMMIT_SHA,
+          repo=args.repo if args.repo is not None else GITHUB_REPO,
+      )
       if issues:
-        import sys
         for issue in issues:
           print(issue, file=sys.stderr)
         return 1
@@ -468,11 +555,9 @@ def main(argv: list[str] | None = None) -> int:
       sync_templates(args.repo_root, check=False, sha=args.sha, repo=args.repo)
       return 0
   except (ValueError, OSError) as e:
-    import sys
     print(f"Error: {e}", file=sys.stderr)
     return 1
 
 
 if __name__ == "__main__":
-  import sys
   sys.exit(main())

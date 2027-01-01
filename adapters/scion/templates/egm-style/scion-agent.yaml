@@ -1,3 +1,3 @@
 schema_version: "1"
-description: "Stateless egm-style Goldfish worker template."
+description: "Technical Copy Editor persona focused on clarity, precision, brevity, objective framing, and stripping fluff."
 agent_instructions: "agents.md"
