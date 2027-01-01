@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 import pytest
 import yaml
@@ -1880,6 +1881,7 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
       [sys.executable, str(script_path), "--repo-root", str(work)],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert gen_res.returncode == 0
   assert _snapshot_tree(work / "adapters/scion") == before_cli_gen
@@ -1887,6 +1889,7 @@ def test_generator_idempotency(repo_root: Path, tmp_path: Path) -> None:
       [sys.executable, str(script_path), "--repo-root", str(work), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert chk_res.returncode == 0
 
@@ -1966,12 +1969,16 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   """Verifies sync_templates check mode, drift detection rules, and read-only safety invariants."""
   sync_templates = _SYNC_MOD["sync_templates"]
   check_sync = _SYNC_MOD["check_sync"]
+  sync_main = _SYNC_MOD["main"]
   pinned_sha = _SYNC_MOD["PINNED_COMMIT_SHA"]
+
+  base_synced = tmp_path / "_base_synced"
+  _copy_sync_repo(repo_root, base_synced)
+  sync_templates(base_synced)
 
   def setup_copy(sub_name: str) -> Path:
     copy_dir = tmp_path / sub_name
-    _copy_sync_repo(repo_root, copy_dir)
-    sync_templates(copy_dir)
+    shutil.copytree(base_synced, copy_dir)
     return copy_dir
 
   def assert_drift(copy_dir: Path, expected_path: str, expected_rule: str) -> None:
@@ -2091,12 +2098,11 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   for bad_sha in ("", "HEAD", "a" * 39, "A" * 40, "１" * 40):
     with pytest.raises(ValueError):
       check_sync(base_dir, sha=bad_sha)
-    cli_bad = subprocess.run(
-        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--sha", bad_sha],
-        capture_output=True,
-        text=True,
-    )
-    assert cli_bad.returncode == 1
+    capsys.readouterr()
+    rc_bad_sha = sync_main(["--repo-root", str(base_dir), "--check", "--sha", bad_sha])
+    captured_bad_sha = capsys.readouterr()
+    assert rc_bad_sha == 1
+    assert captured_bad_sha.err
     assert _snapshot_tree(base_dir) == before_base
 
   # Verify CLI --check mode via subprocess reports both path and rule and stays read-only
@@ -2107,6 +2113,7 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
       [sys.executable, str(script_path), "--repo-root", str(drifted_copy), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert res.returncode == 1
   assert "adapters/scion/templates/egm-review/scion-agent.yaml" in res.stderr
@@ -2119,6 +2126,7 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
       [sys.executable, str(script_path), "--repo-root", str(ok_copy), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert res_ok.returncode == 0
   assert _snapshot_tree(ok_copy) == before_cli_ok
@@ -2131,13 +2139,11 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   oversize_issues = check_sync(oversize_lead)
   assert any(i.path == lead_rel and i.rule == "max-file-size" for i in oversize_issues)
   assert not any(i.path == lead_rel and i.rule == "extra-file" for i in oversize_issues)
-  cli_oversize = subprocess.run(
-      [sys.executable, str(script_path), "--repo-root", str(oversize_lead), "--check"],
-      capture_output=True,
-      text=True,
-  )
-  assert cli_oversize.returncode == 1
-  assert "max-file-size" in cli_oversize.stderr
+  capsys.readouterr()
+  rc_oversize = sync_main(["--repo-root", str(oversize_lead), "--check"])
+  captured_oversize = capsys.readouterr()
+  assert rc_oversize == 1
+  assert "max-file-size" in captured_oversize.err
   assert _snapshot_tree(oversize_lead) == before_oversize_lead
 
   oversize_res = setup_copy("drift_oversize_res")
@@ -2153,6 +2159,7 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
       [sys.executable, str(script_path), "--repo-root", str(bad_agent_yaml), "--check"],
       capture_output=True,
       text=True,
+      timeout=10,
   )
   assert cli_bad_agent.returncode == 1
   assert "zoom_out.md" in cli_bad_agent.stderr
@@ -2162,14 +2169,12 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   bad_skill_yaml = setup_copy("bad_skill_yaml")
   (bad_skill_yaml / "skills/egm-review/SKILL.md").write_text("---\nname: [unclosed\n---\nbody\n", encoding="utf-8")
   before_bad_skill = _snapshot_tree(bad_skill_yaml)
-  cli_bad_skill = subprocess.run(
-      [sys.executable, str(script_path), "--repo-root", str(bad_skill_yaml), "--check"],
-      capture_output=True,
-      text=True,
-  )
-  assert cli_bad_skill.returncode == 1
-  assert "SKILL.md" in cli_bad_skill.stderr
-  assert "Traceback" not in cli_bad_skill.stderr
+  capsys.readouterr()
+  rc_bad_skill = sync_main(["--repo-root", str(bad_skill_yaml), "--check"])
+  captured_bad_skill = capsys.readouterr()
+  assert rc_bad_skill == 1
+  assert "SKILL.md" in captured_bad_skill.err
+  assert "Traceback" not in captured_bad_skill.err
   assert _snapshot_tree(bad_skill_yaml) == before_bad_skill
 
   # (l) preserved lead agents.md and egm-scion-runtime/SKILL.md CRLF and missing-file drift
@@ -2210,12 +2215,11 @@ def test_generator_check_detects_drift(repo_root: Path, tmp_path: Path, capsys: 
   for bad_repo in ("", "no-slash", "a/b/c", "../evil"):
     with pytest.raises(ValueError):
       check_sync(base_dir, repo=bad_repo)
-    cli_bad_repo = subprocess.run(
-        [sys.executable, str(script_path), "--repo-root", str(base_dir), "--check", "--repo", bad_repo],
-        capture_output=True,
-        text=True,
-    )
-    assert cli_bad_repo.returncode == 1
+    capsys.readouterr()
+    rc_bad_repo = sync_main(["--repo-root", str(base_dir), "--check", "--repo", bad_repo])
+    captured_bad_repo = capsys.readouterr()
+    assert rc_bad_repo == 1
+    assert captured_bad_repo.err
     assert _snapshot_tree(base_dir) == before_base
 
 
@@ -2797,3 +2801,78 @@ def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
   # Assert ValueError caught for unmerged commit against base_ref="main"
   with pytest.raises(ValueError, match="Unmerged pre-merge SHA pin"):
     _validate_scion_boundaries_and_sha_pins(git_repo, check_git_ancestry=True, base_ref="main")
+
+
+def _stage_pack_source(repo_root: Path, dest: Path) -> Path:
+  """Stages only the explicit bundle inputs required by scripts/pack_plugin.py."""
+  dest.mkdir(parents=True, exist_ok=True)
+  for filename in ("plugin.json", "LICENSE", "README.md"):
+    shutil.copyfile(repo_root / filename, dest / filename)
+  for dirname in (
+      "skills",
+      "openai",
+      "agents",
+      "resources",
+      "docs",
+      "assets",
+      ".claude-plugin",
+      ".codex-plugin",
+  ):
+    shutil.copytree(repo_root / dirname, dest / dirname)
+  return dest
+
+
+def test_packaging_non_regression(repo_root: Path, tmp_path: Path) -> None:
+  """Verifies pack_plugin.py excludes adapters/scion and offline checks stay fast."""
+  pack_build = runpy.run_path(str(repo_root / "scripts/pack_plugin.py"))["build"]
+
+  staged = _stage_pack_source(repo_root, tmp_path / "pack_source")
+  assert not (staged / "adapters/scion").exists()
+
+  without_zips: dict[str, bytes] = {}
+  without_folders: dict[str, dict[str, bytes]] = {}
+  for target in ("claude", "openai"):
+    folder, archive = pack_build(staged, target, tmp_path / "without")
+    without_zips[target] = archive.read_bytes()
+    without_folders[target] = {
+        p.relative_to(folder).as_posix(): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    }
+
+  shutil.copytree(repo_root / "adapters/scion", staged / "adapters/scion")
+  (staged / "adapters/scion/sentinel.txt").write_text("must not ship\n", encoding="utf-8")
+
+  for target in ("claude", "openai"):
+    with_folder, with_zip = pack_build(staged, target, tmp_path / "with")
+    assert with_zip.read_bytes() == without_zips[target]
+    with_files = {
+        p.relative_to(with_folder).as_posix(): p.read_bytes()
+        for p in sorted(with_folder.rglob("*"))
+        if p.is_file()
+    }
+    assert with_files == without_folders[target]
+    with zipfile.ZipFile(with_zip) as bundle:
+      assert bundle.testzip() is None
+      entries = bundle.namelist()
+    assert not any(
+        entry.startswith("adapters/") or "adapters/scion" in entry
+        for entry in entries
+    )
+    assert not any(
+        key.startswith("adapters/") or "adapters/scion" in key
+        for key in with_files
+    )
+
+  t0 = time.monotonic()
+  res = subprocess.run(
+      [sys.executable, str(repo_root / "scripts/sync_scion_templates.py"), "--check"],
+      cwd=repo_root,
+      capture_output=True,
+      text=True,
+      timeout=10,
+  )
+  assert res.returncode == 0
+  _validate_scion_templates_schema(repo_root)
+  _validate_scion_boundaries_and_sha_pins(repo_root)
+  assert time.monotonic() - t0 <= 10.0
