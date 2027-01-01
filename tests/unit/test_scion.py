@@ -310,7 +310,7 @@ def _load_models_schema(repo_root: Path) -> dict:
 def _validate_models_config(config_data: dict, schema: dict) -> None:
   if not isinstance(config_data, dict):
     raise ValueError("Models config must be a dictionary")
-  
+
   expected_version = schema["properties"]["schema_version"]["const"]
   if config_data.get("schema_version") != expected_version:
     raise ValueError(f"Invalid schema_version: {config_data.get('schema_version')} (expected {expected_version})")
@@ -419,7 +419,7 @@ def _resolve_model_role(role_name: str, config_data: dict | None) -> str | dict:
     return "inherit"
   if "roles" in config_data and config_data["roles"] is None:
     raise ValueError("roles cannot be None")
-  roles = config_data.get("roles") or {}
+  roles = config_data.get("roles", {})
   if not isinstance(roles, dict):
     raise ValueError("roles must be a dictionary")
   if role_name not in roles:
@@ -478,7 +478,7 @@ def test_models_yaml_schema(repo_root: Path) -> None:
 
   forbidden_keys = {"api_key", "token", "secret", "password", "credential"}
   config = yaml.safe_load(raw_example)
-  
+
   def _check_no_secrets(node):
     if isinstance(node, dict):
       for k, v in node.items():
@@ -657,6 +657,8 @@ def test_models_yaml_schema(repo_root: Path) -> None:
     _validate_models_config({"schema_version": "1", "panels": None}, schema)
   with pytest.raises(ValueError):
     _resolve_model_role("egm-zoom-out", {"schema_version": "1", "roles": None})
+  with pytest.raises(ValueError, match="roles must be a dictionary"):
+    _resolve_model_role("egm-zoom-out", {"schema_version": "1", "roles": []})
 
   # REV-005 negative test cases:
   # - invalid defaults (non-"inherit" string or unknown key in defaults dict)
@@ -681,7 +683,7 @@ def test_models_yaml_schema(repo_root: Path) -> None:
   with pytest.raises(ValueError):
     _validate_models_config({"schema_version": "1", "panels": {"default": [{"model": "large"}]}}, schema)
 
-  # - invalid fallback item constraints (unknown key, missing harness_config, empty list or non-list)
+  # - invalid fallback item constraints (unknown key, missing harness_config, non-list)
   with pytest.raises(ValueError):
     _validate_models_config({
         "schema_version": "1",
@@ -732,7 +734,7 @@ def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
           "scion schedule create",
           "scion delete <probe>",
           "<store>/<program>/inbox/<probe>.md",
-          "preflight.md",
+          "<store>/<program>/preflight.md",
           "double-crash",
           "Degraded diversity",
           "completed (fallback)",
@@ -753,14 +755,14 @@ def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
       "§3 degraded diversity and provenance contract",
   )
   # Assert 3-tier resolution ordering via index within the 3-Tier Resolution Order subsection
-  sub_3tier = section_3[section_3.index("3-Tier Resolution Order"):]
+  sub_3tier = section_3[section_3.index("3-Tier Resolution Order"):].splitlines()[0]
   idx_roles = sub_3tier.index("roles.<role>")
   idx_defaults = sub_3tier.index("defaults")
   idx_inherit = sub_3tier.index("inherit")
   assert idx_roles < idx_defaults < idx_inherit, "3-tier resolution ordering must be roles -> defaults -> inherit"
 
   # Assert fallback precedence ordering via index within the Fallback Chain subsection
-  sub_fb = section_3[section_3.index("Fallback Chain"):]
+  sub_fb = section_3[section_3.index("Fallback Chain"):].splitlines()[0]
   idx_fallback_list = sub_fb.index("fallback")
   idx_panels = sub_fb.index("panels")
   idx_default_fb = sub_fb.index("project/template default")

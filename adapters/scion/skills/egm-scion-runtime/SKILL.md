@@ -133,18 +133,18 @@ Each worker starts in a fresh container with zero lead conversation history.
 ---
 
 ## 3. Model and Harness Configuration (`egm-models.yaml`)
-- **Roles-Not-Models Dispatch**: When dispatching Tier-2 Goldfish workers via `scion start <agent> --type <egm-worker> --harness-config <harness_config> --model <model>`, omitting `--harness-config` and `--model` when resolved to `inherit` (or omitting `--model` when `model` is omitted), applying Scion project and template defaults. Supported Scion harnesses (`claude`, `gemini`, `codex`, `antigravity`, or registered custom harness-configs) and GCP Model Garden LLM identifiers (syntax depends on target harness-config). The lead reads `<store>/egm-models.yaml` (falling back to Scion project/template defaults when absent). Never create per-model template forks; map role names directly onto registered Scion harness-configs.
+- **Roles-Not-Models Dispatch**: Dispatch Tier-2 Goldfish workers via `scion start <agent> --type <egm-worker> --harness-config <harness_config> --model <model>`, omitting `--harness-config` and `--model` when resolved to `inherit` (or omitting `--model` when unset) and applying Scion project and template defaults when `<store>/egm-models.yaml` is missing or a role is omitted. Supported targets include Scion harnesses (`claude`, `gemini`, `codex`, `antigravity`, or registered custom harness-configs) and GCP Model Garden LLM identifiers (e.g., `publishers/<provider>/models/<id>`, with syntax determined by the target harness-config). Never create per-model template forks; map role names directly onto registered Scion harness-configs.
 - **Schema & Resolution Precedence**:
-   - Allowed top-level keys: `schema_version: "1"`, `defaults`, `roles`, `panels` (rejecting unknown keys / `additionalProperties: false` at top level and inside specs).
-   - Exact shapes:
-     - `defaults`: `"inherit"` or `roleSpec` (`{ harness_config, model?, fallback? }`)
-     - `roles.<role>`: `"inherit"`, alias string to another key under `roles`, or `roleSpec` (`{ harness_config, model?, fallback? }`)
-     - `fallback`: non-empty array of `{ harness_config, model? }` objects
-     - `panels.<name>`: non-empty array of `harness_config` strings or `{ harness_config, model? }` objects
-     - Active-panel lookup precedence: `panels.<lead>` -> `panels.default`.
-   1. **Absent Config**: If `<store>/egm-models.yaml` does not exist, every role resolves to `inherit` (omitting `--harness-config` and `--model`, applying Scion project and template defaults; preflight probing still applies).
+  - Allowed top-level keys: `schema_version: "1"`, `defaults`, `roles`, `panels` (rejecting unknown keys / `additionalProperties: false` at top level and inside specs).
+  - Exact shapes:
+    - `defaults`: `"inherit"` or `roleSpec` (`{ harness_config, model?, fallback? }`)
+    - `roles.<role>`: `"inherit"`, alias string to another key under `roles`, or `roleSpec` (`{ harness_config, model?, fallback? }`)
+    - `fallback`: array of `{ harness_config, model? }` objects
+    - `panels.<name>`: non-empty array of `harness_config` strings or `{ harness_config, model? }` objects
+    - Active-panel lookup precedence: `panels.<lead>` -> `panels.default`.
+  1. **Absent Config**: If `<store>/egm-models.yaml` does not exist, every role resolves to `inherit` (omitting `--harness-config` and `--model`, applying Scion project and template defaults; preflight probing still applies).
   2. **Validation & Malformed Handling**: If `<store>/egm-models.yaml` is malformed, has an unsupported `schema_version` (anything other than `"1"`), contains a dangling role alias, or contains a circular alias chain, the lead must **HALT immediately** with an actionable validation error naming `<store>/egm-models.yaml` and the offending key. Unreferenced non-alias keys under `roles:` trigger a warning in the compiled `Reviewer Provenance` table.
-  3. **3-Tier Resolution Order**: `roles.<role>` (following aliases recursively with visited-set cycle detection and unreferenced-key warning in `Reviewer Provenance`) → `defaults` → `inherit`.\n
+  3. **3-Tier Resolution Order**: `roles.<role>` (following aliases recursively with visited-set cycle detection and unreferenced-key warning in `Reviewer Provenance`) → `defaults` → `inherit`.
 - **Preflight Protocol ("listed is not runnable")**:
   - **Probe Scope**: Before dispatching workers, collect distinct candidate targets across active roles and active panel (`scion harness-config list` only lists registered names and does not prove runnability). Probe each unique `harness_config`, and when a role configures an explicit non-alias `model` (such as a GCP Model Garden ID), probe that unique `(harness_config, model)` pair so invalid Model Garden IDs, Vertex IAM errors, or region quotas are caught before panel dispatch.
   - **Probe Execution**: Name each probe `<lead>-preflight-<target>` where `<target>` is slugified to lowercase `[a-z0-9-]` (replacing `/`, `@`, `.`, and other non-alphanumeric characters with `-` and stripping `..`), writing `OK` to `<store>/<program>/inbox/<probe>.md`, bounded by a `scion schedule create` watchdog timer (deleted immediately on probe completion or timeout so hung interactive-auth probes do not deadlock `sciontool status blocked`), and running `scion delete <probe>`.
@@ -152,13 +152,12 @@ Each worker starts in a fresh container with zero lead conversation history.
   - **Crash Escalation**: Integrate §1 double-crash handling: after 1 retry (`scion delete <agent>`, wipe partial inbox or `<agent>-retry`, `<= 500`-char pointer task), a second start crash marks that `(harness_config, model)` / `harness_config` `UNAVAILABLE` for the rest of the run.
 - **Degraded diversity Fallback & Mandatory Provenance Disclosure**:
   - **Fallback Chain**: Skip `UNAVAILABLE` targets (deduplicating already-failed entries); fall back via (1) role `fallback` list (`{ harness_config, model? }` objects), (2) remaining `RUNNABLE` entries in active `panels`, or (3) remaining `RUNNABLE` project/template default (always dispatched in an isolated Tier-2 worker container).
-  - **Reviewer-Loop Compatibility**: A reviewer executed on a fallback harness/LLM has status `completed (fallback)` and counts as executed (not `not run`) for clean-round convergence.
+  - **Reviewer-Loop (`egm-review-loop`) Compatibility**: A reviewer executed on a fallback harness/LLM has status `completed (fallback)` and counts as executed (not `not run`) for clean-round convergence.
   - **Mandatory Provenance Disclosure**: Every compiled report MUST contain a **Reviewer Provenance** table (`Role | Configured Harness / LLM | Actual Harness / LLM | Status`) and, whenever any fallback or panel shrinkage occurred, a **Degraded Diversity Notice** naming the unavailable harness(es), reason, and remaining vendor set. The `<= 2000`-char human summary message MUST also disclose degraded diversity and actual harnesses used.
 - **Zero-Runnable-Harness Hard Halt**:
   - **Unconditional Halt**: When zero configured or default `harness_config`s pass preflight (or zero remain after crash retries), **HALT unconditionally**.
   - **No In-Lead Critique**: NEVER run same-context Goldfish critique inside the lead container.
   - **Remediation Signal**: Signal `sciontool status ask_user` + `scion message` (`<= 2000` chars) with concrete remediation instructions (`scion harness-config list`, auth/token refresh, GCP Model Garden IAM/endpoint verification, `<store>/egm-models.yaml` update, and explicit next-step options).
-  - **egm-review-loop integration**: Clean-round convergence respects `completed (fallback)`.
 
 ---
 
