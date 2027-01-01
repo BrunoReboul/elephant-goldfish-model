@@ -173,7 +173,7 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
           "egm-models.yaml",
           "<store>/egm-models.yaml",
           "preflight",
-          "Preflight Protocol",
+          "listed is not runnable",
       ),
       "§3 model configuration",
   )
@@ -181,7 +181,7 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
   _assert_tokens(
       section_3_norm,
       (
-          "Degraded-Diversity",
+          "Degraded diversity",
           "HALT unconditionally",
           "same-context Goldfish critique",
       ),
@@ -616,7 +616,7 @@ def test_models_yaml_schema(repo_root: Path) -> None:
 
 
 def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
-  """Verifies SKILL.md §3 documents preflight, crash failover, and provenance disclosure."""
+  """Verifies SKILL.md §3 documents preflight, crash failover, degraded diversity, and provenance disclosure."""
   skill_path = _runtime_skill_path(repo_root)
   raw = skill_path.read_text(encoding="utf-8")
   section_3 = _section(raw, "## 3.", "## 4.")
@@ -626,11 +626,24 @@ def test_models_degraded_diversity_disclosure(repo_root: Path) -> None:
           "scion start",
           "--harness-config",
           "--model",
+          "listed is not runnable",
+          "scion harness-config list",
+          "(harness_config, model)",
+          "<lead>-preflight-<target>",
+          "scion schedule create",
+          "scion delete <probe>",
           "preflight.md",
           "double-crash",
-          "fallback",
+          "Degraded diversity",
+          "completed (fallback)",
+          "egm-review-loop",
           "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
           "Degraded Diversity Notice",
+          "<= 2000",
+          "project and template defaults",
+          "unreferenced",
       ),
       "§3 degraded diversity and provenance contract",
   )
