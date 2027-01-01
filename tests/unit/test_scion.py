@@ -2264,3 +2264,231 @@ def test_ci_runs_scion_check(repo_root: Path) -> None:
   elapsed = time.time() - start
   assert res.returncode == 0
   assert elapsed < 10.0
+
+
+def _validate_scion_templates_schema(root: Path) -> None:
+  """Validates scion templates, schema keys, forbidden items, and structural constraints."""
+  templates_root = root / "adapters/scion/templates"
+  if not templates_root.is_dir() or templates_root.is_symlink():
+    raise ValueError(f"Invalid templates root: {templates_root}")
+  
+  # Check zero loose files directly in templates_root
+  for child in templates_root.iterdir():
+    if child.is_file() or child.is_symlink():
+      raise ValueError(f"Loose file or symlink in templates root: {child}")
+
+  expected_subdirs = set(EXPECTED_LEAD_TEMPLATES) | set(EXPECTED_GOLDFISH_WORKERS)
+  actual_subdirs = {p.name for p in templates_root.iterdir() if p.is_dir()}
+  if actual_subdirs != expected_subdirs:
+    raise ValueError(f"Unexpected template directories: {actual_subdirs ^ expected_subdirs}")
+
+  runtime_skill = root / "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  if not runtime_skill.is_file() or runtime_skill.is_symlink() or runtime_skill.stat().st_size > MAX_FILE_BYTES:
+    raise ValueError(f"Invalid egm-scion-runtime skill file: {runtime_skill}")
+
+  # Recursive check under templates and skills
+  for base_dir in (templates_root, root / "adapters/scion/skills"):
+    if not base_dir.exists():
+      continue
+    for entry in base_dir.rglob("*"):
+      if entry.is_symlink():
+        raise ValueError(f"Symlink forbidden: {entry}")
+      if entry.is_dir() and entry.name == "home":
+        raise ValueError(f"Forbidden home/ directory: {entry}")
+      if entry.name == "system-prompt.md":
+        raise ValueError(f"Forbidden system-prompt.md file: {entry}")
+      if entry.is_file() and entry.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"File exceeds 4 MiB limit: {entry}")
+
+  # Validate each of the 11 template directories
+  for tpl_name in expected_subdirs:
+    tpl_dir = templates_root / tpl_name
+    yaml_path = tpl_dir / "scion-agent.yaml"
+    agents_path = tpl_dir / "agents.md"
+
+    for p in (yaml_path, agents_path):
+      if not p.is_file() or p.is_symlink() or p.stat().st_size > MAX_FILE_BYTES:
+        raise ValueError(f"Invalid or missing required file in {tpl_dir}: {p.name}")
+
+    try:
+      cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    except Exception as e:
+      raise ValueError(f"Failed to parse YAML {yaml_path}: {e}")
+
+    if not isinstance(cfg, dict):
+      raise ValueError(f"YAML config must be a dict: {yaml_path}")
+
+    # Check forbidden/ignored/disallowed keys FIRST
+    for k in FORBIDDEN_WORKER_YAML_KEYS:
+      if k in cfg:
+        raise ValueError(f"Forbidden YAML key {k!r} in {yaml_path}")
+    for k in IGNORED_WORKER_ENV_KEYS:
+      if k in cfg:
+        raise ValueError(f"Ignored environment key {k!r} in {yaml_path}")
+    for k in DISALLOWED_MODEL_PIN_KEYS:
+      if k in cfg:
+        raise ValueError(f"Disallowed model pin key {k!r} in {yaml_path}")
+
+    if cfg.get("schema_version") != "1":
+      raise ValueError(f"Invalid schema_version in {yaml_path}")
+    desc = cfg.get("description")
+    if not isinstance(desc, str) or not desc.strip():
+      raise ValueError(f"Invalid description in {yaml_path}")
+    if cfg.get("agent_instructions") != "agents.md":
+      raise ValueError(f"Invalid agent_instructions in {yaml_path}")
+
+    is_lead = tpl_name in EXPECTED_LEAD_TEMPLATES
+    expected_keys = ALLOWED_LEAD_YAML_KEYS if is_lead else ALLOWED_WORKER_YAML_KEYS
+    if set(cfg.keys()) != expected_keys:
+      raise ValueError(f"Unexpected keys in {yaml_path}: {set(cfg.keys()) ^ expected_keys}")
+
+    # Duplicate local-and-URI skill check BEFORE checking unexpected extra files/dirs in tpl_dir
+    uri_skill_names = set()
+    if is_lead:
+      skills_list = cfg.get("skills")
+      if not isinstance(skills_list, list) or not skills_list:
+        raise ValueError(f"Lead {tpl_name} must have non-empty skills list")
+      for entry in skills_list:
+        if not isinstance(entry, dict) or not set(entry.keys()).issubset(ALLOWED_LEAD_SKILL_ENTRY_KEYS):
+          raise ValueError(f"Invalid skill entry in {yaml_path}")
+        uri = entry.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+          raise ValueError(f"Skill entry missing non-empty uri in {yaml_path}")
+        last_seg = uri.rstrip("/").split("/")[-1]
+        uri_skill_names.add(last_seg)
+        if "as" in entry and isinstance(entry["as"], str):
+          uri_skill_names.add(entry["as"])
+
+    local_skills_dir = tpl_dir / "skills"
+    if local_skills_dir.is_dir():
+      for local_sub in local_skills_dir.iterdir():
+        if local_sub.is_dir() and local_sub.name in uri_skill_names:
+          raise ValueError(f"Duplicate local-and-URI skill {local_sub.name!r} in {tpl_dir}")
+
+    # Ensure no unexpected files/subdirs exist directly inside tpl_dir
+    allowed_tpl_children = {"agents.md", "scion-agent.yaml"}
+    if local_skills_dir.is_dir():
+      allowed_tpl_children.add("skills")
+    actual_tpl_children = {p.name for p in tpl_dir.iterdir()}
+    if actual_tpl_children != allowed_tpl_children:
+      raise ValueError(f"Unexpected files or directories in {tpl_dir}: {actual_tpl_children ^ allowed_tpl_children}")
+
+  # Forked canonical skill check
+  canonical_skills_dir = root / "skills"
+  canonical_skills = {
+      p.name for p in canonical_skills_dir.iterdir()
+      if p.is_dir() and (p / "SKILL.md").is_file()
+  } if canonical_skills_dir.is_dir() else set()
+
+  adapters_scion = root / "adapters/scion"
+  if adapters_scion.is_dir():
+    for skill_dir in (adapters_scion / "skills").iterdir() if (adapters_scion / "skills").is_dir() else []:
+      if skill_dir.is_dir() and skill_dir.name != "egm-scion-runtime":
+        raise ValueError(f"Forked canonical skill forbidden: {skill_dir}")
+    for p in adapters_scion.rglob("SKILL.md"):
+      # check if any parent folder under adapters/scion is in canonical_skills
+      rel_parts = p.relative_to(adapters_scion).parts
+      for part in rel_parts:
+        if part in canonical_skills and part != "egm-scion-runtime":
+          raise ValueError(f"Forked canonical skill forbidden: {p}")
+
+
+def test_schema_and_forbidden_keys(repo_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+  """Tests positive and negative fixture suites for scion templates and schema validation."""
+  # 1. Positive live-tree check
+  _validate_scion_templates_schema(repo_root)
+
+  # 2. Stage clean copy
+  base_copy = tmp_path / "base"
+  shutil.copytree(repo_root / "skills", base_copy / "skills")
+  shutil.copytree(repo_root / "adapters/scion", base_copy / "adapters/scion")
+
+  def make_case(name: str) -> Path:
+    case_dir = tmp_path / name
+    shutil.copytree(base_copy, case_dir)
+    return case_dir
+
+  # Negative fixtures
+  # - FORBIDDEN_WORKER_YAML_KEYS added to worker and lead
+  for forbidden_key in FORBIDDEN_WORKER_YAML_KEYS:
+    for target_tpl in ("egm-zoom-out", "egm-review"):
+      case = make_case(f"neg_forbidden_{target_tpl}_{forbidden_key}")
+      yaml_path = case / f"adapters/scion/templates/{target_tpl}/scion-agent.yaml"
+      cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+      cfg[forbidden_key] = "bad-value"
+      yaml_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+      with pytest.raises(ValueError, match="Forbidden YAML key"):
+        _validate_scion_templates_schema(case)
+
+  # - IGNORED_WORKER_ENV_KEYS added to scion-agent.yaml
+  for ignored_key in IGNORED_WORKER_ENV_KEYS:
+    case = make_case(f"neg_ignored_{ignored_key}")
+    yaml_path = case / "adapters/scion/templates/egm-zoom-out/scion-agent.yaml"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    cfg[ignored_key] = "bad-value"
+    yaml_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="Ignored environment key"):
+      _validate_scion_templates_schema(case)
+
+  # - DISALLOWED_MODEL_PIN_KEYS added to scion-agent.yaml
+  for model_key in DISALLOWED_MODEL_PIN_KEYS:
+    case = make_case(f"neg_model_{model_key}")
+    yaml_path = case / "adapters/scion/templates/egm-zoom-out/scion-agent.yaml"
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    cfg[model_key] = "bad-value"
+    yaml_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match="Disallowed model pin key"):
+      _validate_scion_templates_schema(case)
+
+  # - home/ directory added inside templates/egm-review/home
+  case = make_case("neg_home_dir")
+  home_dir = case / "adapters/scion/templates/egm-review/home"
+  home_dir.mkdir(parents=True, exist_ok=True)
+  (home_dir / "file.txt").write_text("content", encoding="utf-8")
+  with pytest.raises(ValueError, match="home/"):
+    _validate_scion_templates_schema(case)
+
+  # - system-prompt.md added inside templates/egm-zoom-out/system-prompt.md
+  case = make_case("neg_system_prompt")
+  sp_path = case / "adapters/scion/templates/egm-zoom-out/system-prompt.md"
+  sp_path.write_text("content", encoding="utf-8")
+  with pytest.raises(ValueError, match="system-prompt.md"):
+    _validate_scion_templates_schema(case)
+
+  # - Symlink inside templates/egm-style/agents.md
+  case = make_case("neg_symlink")
+  agents_path = case / "adapters/scion/templates/egm-style/agents.md"
+  agents_path.unlink()
+  target_file = case / "adapters/scion/templates/egm-style/scion-agent.yaml"
+  try:
+    agents_path.symlink_to(target_file)
+  except OSError:
+    pass
+  with monkeypatch.context() as mp:
+    orig = Path.is_symlink
+    mp.setattr(Path, "is_symlink", lambda self: self == agents_path or orig(self))
+    with pytest.raises(ValueError, match="Symlink"):
+      _validate_scion_templates_schema(case)
+
+  # - Oversize file (> MAX_FILE_BYTES) at templates/egm-style/agents.md
+  case = make_case("neg_oversize")
+  agents_path = case / "adapters/scion/templates/egm-style/agents.md"
+  agents_path.write_bytes(b"A" * (MAX_FILE_BYTES + 1))
+  with pytest.raises(ValueError, match="4 MiB"):
+    _validate_scion_templates_schema(case)
+
+  # - Duplicate local-and-URI skill
+  case = make_case("neg_duplicate_skill")
+  dup_skills_dir = case / "adapters/scion/templates/egm-review/skills/egm-review"
+  dup_skills_dir.mkdir(parents=True, exist_ok=True)
+  (dup_skills_dir / "SKILL.md").write_text("skill content", encoding="utf-8")
+  with pytest.raises(ValueError, match="Duplicate local-and-URI skill"):
+    _validate_scion_templates_schema(case)
+
+  # - Forked canonical skill
+  case = make_case("neg_forked_skill")
+  fork_dir = case / "adapters/scion/skills/egm-review"
+  fork_dir.mkdir(parents=True, exist_ok=True)
+  (fork_dir / "SKILL.md").write_text("forked skill", encoding="utf-8")
+  with pytest.raises(ValueError, match="Forked canonical skill"):
+    _validate_scion_templates_schema(case)
