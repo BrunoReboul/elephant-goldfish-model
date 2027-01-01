@@ -28,7 +28,12 @@ IGNORED_WORKER_ENV_KEYS = {"image", "resources", "volumes", "kubernetes", "hub",
 DISALLOWED_MODEL_PIN_KEYS = {"model", "default_harness_config"}
 EXCLUDED_ORCHESTRATOR_TEMPLATES = ("egm-synthesizer", "egm-bootstrap-orchestrator")
 DISALLOWED_CLI_SNIPPETS = ("scion start", "scion message", "sciontool status", "scion look", "scion delete")
-SLICE_GOLDFISH_WORKERS = {"egm-zoom-out": "agents/zoom_out.md", "egm-comprehension": "agents/comprehension.md"}
+SLICE_GOLDFISH_WORKERS = {
+    "egm-zoom-out": "agents/zoom_out.md",
+    "egm-comprehension": "agents/comprehension.md",
+    "egm-design": "agents/design_critic.md",
+    "egm-implementation-readiness": "agents/implementation_readiness.md",
+}
 
 
 def _parse_canonical_agent(path: Path) -> tuple[dict, str]:
