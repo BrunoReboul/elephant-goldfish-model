@@ -84,6 +84,8 @@ roles:
     harness_config: claude
     model: large
 
+  egm-brainstorm: deep-critic
+
 panels:
   default:
     - harness_config: claude
