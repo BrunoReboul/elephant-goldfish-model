@@ -2,5 +2,5 @@ schema_version: "1"
 description: "Interactive multi-lens ideation and brainstorming lead template dispatching seven isolated Goldfish workers across Scion harnesses."
 agent_instructions: "agents.md"
 skills:
-  - uri: "https://github.com/google/elephant-goldfish-model/tree/c25db1d645b2e694f74c538cb07e48141ae43e26/skills/egm-brainstorm"
-  - uri: "https://github.com/google/elephant-goldfish-model/tree/c25db1d645b2e694f74c538cb07e48141ae43e26/adapters/scion/skills/egm-scion-runtime"
+  - uri: "https://github.com/BrunoReboul/elephant-goldfish-model/tree/c25db1d645b2e694f74c538cb07e48141ae43e26/skills/egm-brainstorm"
+  - uri: "https://github.com/BrunoReboul/elephant-goldfish-model/tree/c25db1d645b2e694f74c538cb07e48141ae43e26/adapters/scion/skills/egm-scion-runtime"

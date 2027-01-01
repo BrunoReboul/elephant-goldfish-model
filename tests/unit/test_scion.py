@@ -55,7 +55,7 @@ EXPECTED_DRAFT_LEAD_SKILLS = {
 }
 ALLOWED_LEAD_SKILL_ENTRY_KEYS = {"uri", "optional", "as"}
 PINNED_GITHUB_URI_RE = re.compile(
-    r"^https://github\.com/google/elephant-goldfish-model/tree/[0-9a-f]{40}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
+    r"^https://github\.com/BrunoReboul/elephant-goldfish-model/tree/[0-9a-f]{40}/(skills/egm-brainstorm|adapters/scion/skills/egm-scion-runtime)$"
 )
 
 ALLOWED_WORKER_YAML_KEYS = {"schema_version", "description", "agent_instructions"}
@@ -251,7 +251,7 @@ def test_review_lead_schema_and_uris(repo_root: Path) -> None:
   extracted_skills = {}
   sha_set = set()
 
-  uri_pattern = re.compile(r"^https://github\.com/google/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+  uri_pattern = re.compile(r"^https://github\.com/BrunoReboul/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
 
   for entry in skills:
     assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
@@ -1449,7 +1449,7 @@ def test_draft_lead_schema_and_uris(repo_root: Path) -> None:
   extracted_skills = {}
   sha_set = set()
 
-  uri_pattern = re.compile(r"^https://github\.com/google/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
+  uri_pattern = re.compile(r"^https://github\.com/BrunoReboul/elephant-goldfish-model/tree/([0-9a-f]{40})/(.+)$")
 
   for entry in skills_list:
     assert isinstance(entry, dict) and set(entry.keys()) == {"uri"}
