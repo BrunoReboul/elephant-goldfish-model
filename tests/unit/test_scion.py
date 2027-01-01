@@ -2968,6 +2968,16 @@ def test_scion_doc_completeness(repo_root: Path) -> None:
       "scripts/sync_scion_templates.py --check",
       "PINNED_COMMIT_SHA",
       "GITHUB_REPO",
+      "fallback",
+      "Zero-Runnable-Harness",
+      "same-context Goldfish critique",
+      ".scion/templates/",
+      "Backup",
+      "Rollback",
+      "Rung 1",
+      "Rung 2",
+      "Rung 3",
+      "Rung 4",
   ]:
     assert token in text, f"Missing required token in docs/scion.md: {token}"
 
@@ -3040,19 +3050,23 @@ def test_testing_md_scion_record(repo_root: Path) -> None:
   assert b"\r" not in raw_bytes
   text = testing_path.read_text(encoding="utf-8")
 
-  # Verify section heading and offline/live verification contents
-  assert "## Scion Adapter Verification" in text
-  assert "python3 scripts/sync_scion_templates.py --check" in text
-  assert "pytest tests/unit/test_scion.py" in text
-  assert "Rung 1: Provision Smoke" in text or "Provision Smoke" in text
-  assert "Rung 2: Harness Preflight" in text or "Harness Preflight" in text
-  assert "Rung 3" in text and "egm-brainstorm" in text and "egm-draft" in text and "egm-review" in text
-  assert "Rung 4" in text or "Dogfood" in text
-  assert "[Scion guide](docs/scion.md)" in text
+  def _section(heading: str) -> str:
+    marker = f"\n## {heading}\n"
+    assert marker in text, f"Missing section: ## {heading}"
+    return text.split(marker, 1)[1].split("\n## ", 1)[0]
+
+  scion_adapter_sec = _section("Scion Adapter Verification")
+  assert "python3 scripts/sync_scion_templates.py --check" in scion_adapter_sec
+  assert "pytest tests/unit/test_scion.py" in scion_adapter_sec
+  assert "Rung 1: Provision Smoke" in scion_adapter_sec or "Provision Smoke" in scion_adapter_sec
+  assert "Rung 2: Harness Preflight" in scion_adapter_sec or "Harness Preflight" in scion_adapter_sec
+  assert "Rung 3" in scion_adapter_sec and "egm-brainstorm" in scion_adapter_sec and "egm-draft" in scion_adapter_sec and "egm-review" in scion_adapter_sec
+  assert "Rung 4" in scion_adapter_sec or "Dogfood" in scion_adapter_sec
+  assert "[Scion guide](docs/scion.md)" in scion_adapter_sec
 
   # Locate Harness Test Record table and find Scion row
-  assert "## Harness Test Record" in text
-  lines = text.splitlines()
+  harness_record_sec = _section("Harness Test Record")
+  lines = harness_record_sec.splitlines()
   scion_row = None
   for line in lines:
     if line.startswith("| Scion |"):
@@ -3077,6 +3091,3 @@ def test_testing_md_scion_record(repo_root: Path) -> None:
   assert "scripts/sync_scion_templates.py --check" in cells[9]
   assert "pytest tests/unit/test_scion.py" in cells[9]
   assert "[Scion guide](docs/scion.md)" in cells[9]
-
-
-
