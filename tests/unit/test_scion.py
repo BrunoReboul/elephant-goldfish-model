@@ -53,6 +53,12 @@ def _assert_tokens(text: str, tokens: tuple[str, ...], context: str) -> None:
     assert token in text, f"Missing required {context} token: {token!r}"
 
 
+def _section(text: str, start_heading: str, end_heading: str) -> str:
+  start = text.index(start_heading)
+  end = text.index(end_heading, start)
+  return text[start:end]
+
+
 def test_runtime_contract_sections(repo_root: Path) -> None:
   """Verifies SKILL.md frontmatter, size limits, §0-§5 sections, and tokens."""
   skill_path = _runtime_skill_path(repo_root)
@@ -115,13 +121,13 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
       (
           "egm-synthesizer",
           "egm-bootstrap-orchestrator",
-          "8",
+          "<= 8",
           "<program>",
           "<lead>-<role>-<unit>",
           "<store>/<program>/briefs/<agent>.md",
           "<store>/<program>/inbox/<agent>.md",
           "REPORT",
-          "500",
+          "<= 500",
           "sciontool status blocked",
           "scion look <agent> --full --plain",
           "scion delete <agent>",
@@ -129,6 +135,12 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
       ),
       "§1 delegation and teardown",
   )
+  section_1 = _section(body, "## 1.", "## 2.")
+  assert (
+      section_1.index("Read `<store>/<program>/inbox/<agent>.md`")
+      < section_1.index("scion look <agent> --full --plain")
+      < section_1.index("scion delete <agent>")
+  ), "§1 teardown order must be read inbox -> scion look --full --plain -> scion delete"
 
   # §2 Host primitive mapping & egm-draft Step 6.3 handoff
   _assert_tokens(
@@ -152,7 +164,7 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
   )
   assert "--template" not in raw
 
-  # §3 Minimal egm-models.yaml hook
+  # §3 Minimal egm-models.yaml hook, degraded diversity, and unconditional halt
   _assert_tokens(
       body,
       (
@@ -162,6 +174,16 @@ def test_runtime_contract_sections(repo_root: Path) -> None:
           "listed is not runnable",
       ),
       "§3 model configuration",
+  )
+  section_3_norm = re.sub(r"\s+", " ", _section(body, "## 3.", "## 4."))
+  _assert_tokens(
+      section_3_norm,
+      (
+          "Degraded diversity",
+          "HALT unconditionally",
+          "same-context Goldfish critique",
+      ),
+      "§3 degraded diversity and hard halt",
   )
 
   # Verify SKILL.md contains no relative markdown links that could break packing
@@ -245,6 +267,24 @@ def test_runtime_store_and_boundary_invariants(repo_root: Path) -> None:
       ),
       "§4 shared store and boundaries",
   )
+  section_4_norm = re.sub(r"\s+", " ", _section(raw, "## 4.", "## 5."))
+  _assert_tokens(
+      section_4_norm,
+      (
+          "Missing-store human gate",
+          "HALT immediately before launching any worker container",
+          "Single writer per file",
+          "outside git working trees",
+          "git commits",
+      ),
+      "§4 AC3 missing-store gate and isolation invariants",
+  )
+  assert (
+      section_4_norm.index("$EGM_STORE")
+      < section_4_norm.index("/scion-volumes/scratchpad/egm/")
+      < section_4_norm.index("/scion-volumes/<name>/egm/")
+      < section_4_norm.index("Missing-store human gate")
+  ), "§4 store-resolution precedence must follow $EGM_STORE -> scratchpad -> single mount -> missing-store gate"
 
   # §5 Human surface & status signaling
   _assert_tokens(
@@ -252,7 +292,7 @@ def test_runtime_store_and_boundary_invariants(repo_root: Path) -> None:
       (
           "sciontool status ask_user",
           "scion message",
-          "2000",
+          "<= 2000",
           "(Recommended)",
       ),
       "§5 human surface",
