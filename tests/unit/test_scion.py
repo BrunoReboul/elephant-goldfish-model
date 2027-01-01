@@ -2492,3 +2492,308 @@ def test_schema_and_forbidden_keys(repo_root: Path, tmp_path: Path, monkeypatch:
   (fork_dir / "SKILL.md").write_text("forked skill", encoding="utf-8")
   with pytest.raises(ValueError, match="Forked canonical skill"):
     _validate_scion_templates_schema(case)
+
+
+def _validate_scion_boundaries_and_sha_pins(
+    root: Path, *, check_git_ancestry: bool = True, base_ref: str | None = None
+) -> None:
+  templates_root = root / "adapters/scion/templates"
+  if templates_root.is_dir():
+    for p in templates_root.rglob("*"):
+      if p.is_file() and not p.is_symlink():
+        text = p.read_text(encoding="utf-8")
+        rel = p.relative_to(root).as_posix()
+        if "/tmp" in text:
+          raise ValueError(f"Forbidden '/tmp' in {rel}")
+        if "~/" in text:
+          raise ValueError(f"Forbidden '~/' in {rel}")
+        if "localhost" in text.lower():
+          raise ValueError(f"Forbidden 'localhost' in {rel}")
+
+  lead_templates = ("egm-review", "egm-brainstorm", "egm-draft")
+  all_templates = [p.name for p in templates_root.iterdir() if p.is_dir()]
+  for lead in all_templates:
+    lead_dir = templates_root / lead
+    if not lead_dir.is_dir():
+      continue
+    agents_path = lead_dir / "agents.md"
+    if agents_path.is_file():
+      content = agents_path.read_text(encoding="utf-8")
+      rel = agents_path.relative_to(root).as_posix()
+      if lead in lead_templates:
+        if "<= 500" not in content and "500" not in content:
+          raise ValueError(f"Missing <= 500 pointer cap clause in {rel}")
+        if "<= 2000" not in content and "2000" not in content:
+          raise ValueError(f"Missing <= 2000 human-gate cap clause in {rel}")
+      if "openspec/" not in content:
+        raise ValueError(f"Missing 'openspec/' isolation clause in {rel}")
+
+  runtime_skill = root / "adapters/scion/skills/egm-scion-runtime/SKILL.md"
+  if runtime_skill.is_file():
+    content = runtime_skill.read_text(encoding="utf-8")
+    rel = runtime_skill.relative_to(root).as_posix()
+    if "<= 500" not in content:
+      raise ValueError(f"Missing <= 500 pointer cap clause in {rel}")
+    if "<= 2000" not in content:
+      raise ValueError(f"Missing <= 2000 human-gate cap clause in {rel}")
+    if "openspec/" not in content:
+      raise ValueError(f"Missing 'openspec/' isolation clause in {rel}")
+
+  canonical_skills = {
+      p.name
+      for p in (root / "skills").iterdir()
+      if p.is_dir() and (p / "SKILL.md").is_file()
+  }
+  sha_uri_re = re.compile(
+      r"^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/tree/([0-9a-f]{40})/(.+)$"
+  )
+
+  seen_shas = set()
+  covered_skills = set()
+
+  for lead in lead_templates:
+    yaml_path = templates_root / lead / "scion-agent.yaml"
+    if not yaml_path.is_file():
+      continue
+    cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    skills = cfg.get("skills", [])
+    if not isinstance(skills, list) or not skills:
+      raise ValueError(f"Invalid or empty skills in {lead}")
+    has_runtime = False
+    for entry in skills:
+      if not isinstance(entry, dict) or "uri" not in entry:
+        raise ValueError(f"Invalid skill entry in {lead}")
+      uri = entry["uri"]
+      if not isinstance(uri, str):
+        raise ValueError(f"Invalid URI type in {lead}")
+      m = sha_uri_re.match(uri)
+      if not m:
+        raise ValueError(f"Floating or malformed SHA pin URI in {lead}: {uri!r}")
+      sha, rel_path = m.groups()
+      seen_shas.add(sha)
+      if "egm-scion-runtime" in rel_path:
+        has_runtime = True
+      if rel_path.startswith("skills/"):
+        covered_skills.add(Path(rel_path).name)
+    if not has_runtime:
+      raise ValueError(f"Lead {lead} missing adapters/scion/skills/egm-scion-runtime")
+
+  if len(seen_shas) > 1:
+    raise ValueError(f"Mismatched SHAs across leads: {seen_shas}")
+
+  missing = canonical_skills - covered_skills
+  if missing:
+    raise ValueError(f"Missing canonical skills across lead templates: {sorted(missing)}")
+
+  if check_git_ancestry and (root / ".git").exists():
+    git_dir_res = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--git-dir"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if git_dir_res.returncode == 0 and seen_shas:
+      pinned_sha = list(seen_shas)[0]
+      target_ref = None
+      if base_ref is not None:
+        verify_res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if verify_res.returncode != 0:
+          raise ValueError(f"Invalid base_ref {base_ref!r}")
+        target_ref = base_ref
+      else:
+        for cand in ("origin/main", "main"):
+          cand_res = subprocess.run(
+              ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}"],
+              capture_output=True,
+              text=True,
+              timeout=10,
+          )
+          if cand_res.returncode == 0:
+            target_ref = cand
+            break
+
+      if target_ref is not None:
+        shallow_res = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        obj_res = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"{pinned_sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if shallow_res.stdout.strip() != "true" or obj_res.returncode == 0:
+          anc = subprocess.run(
+              ["git", "-C", str(root), "merge-base", "--is-ancestor", pinned_sha, target_ref],
+              capture_output=True,
+              text=True,
+              timeout=10,
+          )
+          if anc.returncode != 0:
+            raise ValueError(f"Unmerged pre-merge SHA pin {pinned_sha} is not an ancestor of {target_ref}")
+
+
+def test_boundaries_and_sha_pins(repo_root: Path, tmp_path: Path) -> None:
+  _validate_scion_boundaries_and_sha_pins(repo_root)
+
+  def make_case(name: str) -> Path:
+    dest = tmp_path / name
+    shutil.copytree(repo_root / "skills", dest / "skills")
+    shutil.copytree(repo_root / "adapters/scion", dest / "adapters/scion")
+    return dest
+
+  # 1. /tmp injected into egm-zoom-out/agents.md
+  case_tmp = make_case("case_tmp")
+  zoom_out_agents = case_tmp / "adapters/scion/templates/egm-zoom-out/agents.md"
+  zoom_out_agents.write_text(zoom_out_agents.read_text(encoding="utf-8") + "\n/tmp/foo", encoding="utf-8")
+  with pytest.raises(ValueError, match=r"/tmp"):
+    _validate_scion_boundaries_and_sha_pins(case_tmp, check_git_ancestry=False)
+
+  # 2. ~/ injected into egm-review/agents.md
+  case_home = make_case("case_home")
+  review_agents = case_home / "adapters/scion/templates/egm-review/agents.md"
+  review_agents.write_text(review_agents.read_text(encoding="utf-8") + "\n~/.foo", encoding="utf-8")
+  with pytest.raises(ValueError, match=r"~/"):
+    _validate_scion_boundaries_and_sha_pins(case_home, check_git_ancestry=False)
+
+  # 3. localhost / LOCALHOST injected into egm-brainstorm/agents.md
+  case_lh = make_case("case_lh")
+  brain_agents = case_lh / "adapters/scion/templates/egm-brainstorm/agents.md"
+  brain_agents.write_text(brain_agents.read_text(encoding="utf-8") + "\nhttp://LOCALHOST:8080", encoding="utf-8")
+  with pytest.raises(ValueError, match=r"localhost"):
+    _validate_scion_boundaries_and_sha_pins(case_lh, check_git_ancestry=False)
+
+  # 4. Removing <= 500 from egm-draft/agents.md
+  case_500 = make_case("case_500")
+  draft_agents = case_500 / "adapters/scion/templates/egm-draft/agents.md"
+  draft_text = draft_agents.read_text(encoding="utf-8").replace("500", "499")
+  draft_agents.write_text(draft_text, encoding="utf-8")
+  with pytest.raises(ValueError, match=r"<= 500"):
+    _validate_scion_boundaries_and_sha_pins(case_500, check_git_ancestry=False)
+
+  # 5. Removing <= 2000 from egm-review/agents.md
+  case_2000 = make_case("case_2000")
+  review_agents = case_2000 / "adapters/scion/templates/egm-review/agents.md"
+  review_text = review_agents.read_text(encoding="utf-8").replace("2000", "1999")
+  review_agents.write_text(review_text, encoding="utf-8")
+  with pytest.raises(ValueError, match=r"<= 2000"):
+    _validate_scion_boundaries_and_sha_pins(case_2000, check_git_ancestry=False)
+
+  # 6. Removing openspec/ from egm-zoom-out/agents.md
+  case_openspec = make_case("case_openspec")
+  zoom_agents = case_openspec / "adapters/scion/templates/egm-zoom-out/agents.md"
+  zoom_text = zoom_agents.read_text(encoding="utf-8").replace("openspec/", "ospec/").replace("openspec", "ospec")
+  zoom_agents.write_text(zoom_text, encoding="utf-8")
+  with pytest.raises(ValueError, match=r"openspec/"):
+    _validate_scion_boundaries_and_sha_pins(case_openspec, check_git_ancestry=False)
+
+  # 7. Removing one canonical skill (egm-lite) from egm-review/scion-agent.yaml
+  case_skill = make_case("case_skill")
+  review_yaml = case_skill / "adapters/scion/templates/egm-review/scion-agent.yaml"
+  cfg = yaml.safe_load(review_yaml.read_text(encoding="utf-8"))
+  cfg["skills"] = [s for s in cfg["skills"] if "egm-lite" not in s["uri"]]
+  review_yaml.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+  with pytest.raises(ValueError, match=r"Missing canonical skills"):
+    _validate_scion_boundaries_and_sha_pins(case_skill, check_git_ancestry=False)
+
+  # 8. Floating refs and malformed SHAs
+  bad_uris = [
+      "https://github.com/a/b/tree/main/skills/egm-review",
+      "https://github.com/a/b/tree/master/skills/egm-review",
+      "https://github.com/a/b/tree/HEAD/skills/egm-review",
+      "https://github.com/a/b/tree/v1.0.0/skills/egm-review",
+      "https://github.com/a/b/tree/feat/unmerged/skills/egm-review",
+      "https://github.com/a/b/tree/" + "a" * 39 + "/skills/egm-review",
+      "https://github.com/a/b/tree/" + "A" * 40 + "/skills/egm-review",
+      "https://github.com/a/b/tree/" + "g" * 40 + "/skills/egm-review",
+  ]
+  for idx, bad_uri in enumerate(bad_uris):
+    case_uri = make_case(f"case_uri_{idx}")
+    brain_yaml = case_uri / "adapters/scion/templates/egm-brainstorm/scion-agent.yaml"
+    b_cfg = yaml.safe_load(brain_yaml.read_text(encoding="utf-8"))
+    b_cfg["skills"][0]["uri"] = bad_uri
+    brain_yaml.write_text(yaml.safe_dump(b_cfg), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"Floating or malformed SHA pin"):
+      _validate_scion_boundaries_and_sha_pins(case_uri, check_git_ancestry=False)
+
+  # 9. Mismatched SHAs across leads
+  case_mismatch = make_case("case_mismatch")
+  brain_yaml = case_mismatch / "adapters/scion/templates/egm-brainstorm/scion-agent.yaml"
+  b_cfg = yaml.safe_load(brain_yaml.read_text(encoding="utf-8"))
+  b_cfg["skills"][0]["uri"] = b_cfg["skills"][0]["uri"].replace(
+      EXPECTED_REVIEW_LEAD_SHA, "b" * 40
+  )
+  brain_yaml.write_text(yaml.safe_dump(b_cfg), encoding="utf-8")
+  with pytest.raises(ValueError, match=r"Mismatched SHAs|Floating or malformed"):
+    _validate_scion_boundaries_and_sha_pins(case_mismatch, check_git_ancestry=False)
+
+  # 10. Hermetic local git init git_ancestry
+  git_repo = make_case("git_ancestry")
+  subprocess.run(["git", "-C", str(git_repo), "init", "-b", "main"], capture_output=True, check=True)
+  subprocess.run(["git", "-C", str(git_repo), "config", "user.name", "Test"], capture_output=True, check=True)
+  subprocess.run(["git", "-C", str(git_repo), "config", "user.email", "test@example.com"], capture_output=True, check=True)
+  subprocess.run(["git", "-C", str(git_repo), "add", "."], capture_output=True, check=True)
+  subprocess.run(
+      ["git", "-C", str(git_repo), "-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+      capture_output=True,
+      check=True,
+  )
+  main_res = subprocess.run(
+      ["git", "-C", str(git_repo), "rev-parse", "HEAD"],
+      capture_output=True,
+      text=True,
+      check=True,
+  )
+  main_sha = main_res.stdout.strip()
+
+  # Update all 3 lead scion-agent.yaml URIs to pin main_sha
+  for lead in ("egm-review", "egm-brainstorm", "egm-draft"):
+    ypath = git_repo / f"adapters/scion/templates/{lead}/scion-agent.yaml"
+    if not ypath.is_file():
+      continue
+    cfg = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+    for entry in cfg.get("skills", []):
+      entry["uri"] = re.sub(r"tree/[0-9a-f]{40}/", f"tree/{main_sha}/", entry["uri"])
+    ypath.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+  # Passes with base_ref="main"
+  _validate_scion_boundaries_and_sha_pins(git_repo, check_git_ancestry=True, base_ref="main")
+
+  # Create branch feat/unmerged, add commit
+  subprocess.run(["git", "-C", str(git_repo), "checkout", "-b", "feat/unmerged"], capture_output=True, check=True)
+  (git_repo / "dummy.txt").write_text("dummy", encoding="utf-8")
+  subprocess.run(["git", "-C", str(git_repo), "add", "dummy.txt"], capture_output=True, check=True)
+  subprocess.run(
+      ["git", "-C", str(git_repo), "-c", "commit.gpgsign=false", "commit", "-m", "unmerged commit"],
+      capture_output=True,
+      check=True,
+  )
+  unmerged_res = subprocess.run(
+      ["git", "-C", str(git_repo), "rev-parse", "HEAD"],
+      capture_output=True,
+      text=True,
+      check=True,
+  )
+  unmerged_sha = unmerged_res.stdout.strip()
+
+  # Update leads to pin unmerged_sha while on feat/unmerged
+  for lead in ("egm-review", "egm-brainstorm", "egm-draft"):
+    ypath = git_repo / f"adapters/scion/templates/{lead}/scion-agent.yaml"
+    if not ypath.is_file():
+      continue
+    cfg = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+    for entry in cfg.get("skills", []):
+      entry["uri"] = re.sub(r"tree/[0-9a-f]{40}/", f"tree/{unmerged_sha}/", entry["uri"])
+    ypath.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+
+  # Assert ValueError caught for unmerged commit against base_ref="main"
+  with pytest.raises(ValueError, match="Unmerged pre-merge SHA pin"):
+    _validate_scion_boundaries_and_sha_pins(git_repo, check_git_ancestry=True, base_ref="main")
