@@ -1747,3 +1747,34 @@ def test_draft_lead_recovery_and_churn(repo_root: Path) -> None:
       re.IGNORECASE,
   ), "Section 6 must explicitly ban (Recommended) option prefixes"
 
+
+
+def test_generator_idempotency(repo_root: Path, tmp_path: Path):
+  """Verify template generator idempotency, safety checks, and byte parity."""
+  import shutil
+  import runpy
+  script_path = repo_root / "scripts/sync_scion_templates.py"
+  if not script_path.exists():
+    pytest.skip("sync_scion_templates.py not yet implemented")
+  mod = runpy.run_path(str(script_path))
+  sync_templates = mod["sync_templates"]
+
+  for sub in ("agents", "resources", "skills", "adapters/scion"):
+    src = repo_root / sub
+    if src.exists():
+      dst = tmp_path / sub
+      shutil.copytree(src, dst)
+
+  sync_templates(tmp_path)
+  expected_files_1 = mod["build_expected_files"](tmp_path)
+
+  sync_templates(tmp_path)
+  expected_files_2 = mod["build_expected_files"](tmp_path)
+  assert expected_files_1 == expected_files_2
+
+  max_bytes = mod["MAX_FILE_BYTES"]
+  for path_str, data in expected_files_1.items():
+    p = tmp_path / path_str
+    assert not p.is_symlink()
+    assert len(data) <= max_bytes
+    assert b"\r" not in data
