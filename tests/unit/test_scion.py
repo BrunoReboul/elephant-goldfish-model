@@ -990,3 +990,114 @@ def test_models_zero_harness_halt(repo_root: Path) -> None:
       ),
       "§3 zero harness hard halt contract",
   )
+
+
+def test_review_lead_dispatch_and_handoff(repo_root: Path) -> None:
+  """Verifies adapters/scion/templates/egm-review/agents.md implements core dispatch, preflights, and handoffs."""
+  path = repo_root / "adapters/scion/templates/egm-review/agents.md"
+  assert path.is_file(), f"{path} must exist and be a regular file"
+  content = path.read_text(encoding="utf-8")
+  assert len(content.encode("utf-8")) <= MAX_BODY_BYTES
+  assert len(content.encode("utf-8")) <= MAX_FILE_BYTES
+  assert "/tmp" not in content
+  assert "--template" not in content
+
+  # Verify bootstrap tokens
+  _assert_tokens(
+      content,
+      (
+          "ls -d $HOME/.*/skills/*/",
+          "egm-scion-runtime",
+          "disable-model-invocation",
+          "<skills_root>/egm-scion-runtime/resources/",
+      ),
+      "review lead bootstrap tokens",
+  )
+
+  # Verify intake preflights & shared store
+  _assert_tokens(
+      content,
+      (
+          "TargetFile",
+          "GoldfishContext",
+          "Attachments",
+          "unreadable input",
+          "$EGM_STORE",
+          "/scion-volumes/scratchpad/egm/",
+          "/scion-volumes/<name>/egm/",
+          "missing-store",
+          "<store>/egm-models.yaml",
+          "(harness_config, model)",
+          "<lead>-preflight-<target>",
+          "scion schedule create",
+          "<store>/<program>/preflight.md",
+          "unconditional hard halt",
+          "same-context Goldfish critique",
+      ),
+      "review lead preflight and store tokens",
+  )
+
+  # Verify preset selection gate
+  _assert_tokens(
+      content,
+      (
+          "Step 2",
+          "preset selection gate",
+      ),
+      "review lead preset selection gate tokens",
+  )
+
+  # Verify worker templates and dispatch
+  _assert_tokens(
+      content,
+      (
+          "egm-zoom-out",
+          "egm-comprehension",
+          "egm-design",
+          "egm-implementation-readiness",
+          "egm-codebase-details",
+          "egm-structural",
+          "egm-style",
+          "egm-inventive-catalyst",
+          "flat direct dispatch",
+          "<= 8",
+          "<lead>-<role>-<unit>",
+          "<store>/<program>/briefs/<agent>.md",
+          "<store>/<program>/inbox/<agent>.md",
+          "<= 500",
+          "scion start",
+          "--type",
+          "REPORT",
+          "read-only clause",
+          "sciontool status blocked",
+      ),
+      "review lead worker dispatch tokens",
+  )
+
+  # Verify strict 3-step teardown ordering and crash retry
+  _assert_tokens(
+      content,
+      (
+          "scion look <agent> --full --plain",
+          "scion delete <agent>",
+          "single crash retry",
+          "-retry",
+          "inbox wipe",
+      ),
+      "review lead teardown ordering and retry tokens",
+  )
+
+  # Verify in-context loop, resolve, provenance, and degraded diversity
+  _assert_tokens(
+      content,
+      (
+          "egm-review-loop",
+          "egm-resolve",
+          "Reviewer Provenance",
+          "Configured Harness / LLM",
+          "Actual Harness / LLM",
+          "Degraded Diversity Notice",
+      ),
+      "review lead resolution and provenance tokens",
+  )
+
